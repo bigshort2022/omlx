@@ -2,6 +2,7 @@
 """Tests for the inference-only gateway, against an in-process fake oMLX."""
 
 import asyncio
+import contextlib
 import json
 import os
 
@@ -287,3 +288,74 @@ def test_tokens_file_must_be_private_distinct_and_long(tmp_path):
     path.write_text(json.dumps({"a": "short"}))
     with pytest.raises(SystemExit, match="at least 32"):
         load_tokens(str(path))
+
+
+def _chat_scope(worker="pmqu"):
+    return {
+        "type": "http",
+        "method": "POST",
+        "path": "/v1/chat/completions",
+        "raw_path": b"/v1/chat/completions",
+        "query_string": b"",
+        "headers": [
+            (b"authorization", b"Bearer " + TOKENS[worker].encode()),
+            (b"content-type", b"application/json"),
+        ],
+        "http_version": "1.1",
+        "scheme": "http",
+        "server": ("gateway.test", 80),
+        "client": ("127.0.0.1", 1),
+        "root_path": "",
+    }
+
+
+async def _call_with_vanishing_client(app, block_response_start):
+    sent = []
+    requested = False
+
+    async def receive():
+        nonlocal requested
+        if not requested:
+            requested = True
+            return {
+                "type": "http.request",
+                "body": json.dumps(CHAT).encode(),
+                "more_body": False,
+            }
+        await asyncio.sleep(0.05)
+        return {"type": "http.disconnect"}
+
+    async def send(message):
+        sent.append(message)
+        if block_response_start:
+            await asyncio.sleep(10)
+
+    with contextlib.suppress(asyncio.TimeoutError):
+        await asyncio.wait_for(app(_chat_scope(), receive, send), 2)
+    return sent
+
+
+async def test_slot_is_freed_when_the_client_leaves_before_the_response_starts(omlx):
+    config = GatewayConfig(
+        upstream_url="http://omlx.test",
+        upstream_key=UPSTREAM_KEY,
+        tokens=TOKENS,
+        max_in_flight=1,
+    )
+    upstream = httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=omlx.app), base_url="http://omlx.test"
+    )
+    app = build_app(config, upstream)
+
+    await _call_with_vanishing_client(app, block_response_start=True)
+    sent = await _call_with_vanishing_client(app, block_response_start=False)
+
+    assert sent[0]["status"] == 200
+
+
+async def test_deeply_nested_json_is_a_400_not_a_crash(omlx):
+    async with make_gateway(omlx) as gateway:
+        response = await gateway.post(
+            "/v1/chat/completions", content=b"[" * 100000, headers=auth()
+        )
+    assert response.status_code == 400

@@ -160,16 +160,33 @@ async def _admission_refusal(
     return None
 
 
+class _UpstreamStream(StreamingResponse):
+    """Relay an upstream stream and give the slot back however the call ends.
+
+    A generator's own finally block never runs when the client disconnects
+    before the first chunk is sent, so the release sits around the response.
+    """
+
+    def __init__(self, upstream: httpx.Response, release) -> None:
+        super().__init__(
+            upstream.aiter_raw(), upstream.status_code, _response_headers(upstream)
+        )
+        self._upstream = upstream
+        self._release = release
+
+    async def __call__(self, scope, receive, send) -> None:
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            await self._upstream.aclose()
+            self._release()
+
+
 def build_app(config: GatewayConfig, client: httpx.AsyncClient) -> Starlette:
     slots = {"free": config.max_in_flight}
 
-    async def release_after(upstream: httpx.Response):
-        try:
-            async for chunk in upstream.aiter_raw():
-                yield chunk
-        finally:
-            await upstream.aclose()
-            slots["free"] += 1
+    def release_slot() -> None:
+        slots["free"] += 1
 
     async def handle(request: Request) -> Response:
         path = request.scope["path"]
@@ -202,7 +219,7 @@ def build_app(config: GatewayConfig, client: httpx.AsyncClient) -> Starlette:
             return _refuse(413, f"request is over {config.max_body_bytes} bytes")
         try:
             body = json.loads(raw)
-        except ValueError:
+        except (ValueError, RecursionError):
             return _refuse(400, "request body must be JSON")
         refusal = _check_inference_body(path, body, config.max_reply_tokens)
         if refusal is not None:
@@ -230,11 +247,7 @@ def build_app(config: GatewayConfig, client: httpx.AsyncClient) -> Starlette:
                 "worker=%s path=%s status=%s", worker, path, upstream.status_code
             )
             released = True
-            return StreamingResponse(
-                release_after(upstream),
-                upstream.status_code,
-                _response_headers(upstream),
-            )
+            return _UpstreamStream(upstream, release_slot)
         except httpx.HTTPError:
             return _refuse(502, "oMLX is unreachable")
         finally:
@@ -294,9 +307,12 @@ def main(argv: list[str] | None = None) -> None:
 
     if urlsplit(args.upstream_url).hostname not in _LOOPBACK_HOSTS:
         parser.error("--upstream-url must be a loopback address")
+    upstream_key = _read_private_file(args.upstream_key_file).strip()
+    if not upstream_key:
+        parser.error("--upstream-key-file is empty")
     config = GatewayConfig(
         upstream_url=args.upstream_url,
-        upstream_key=_read_private_file(args.upstream_key_file).strip(),
+        upstream_key=upstream_key,
         tokens=load_tokens(args.tokens_file),
         max_body_bytes=args.max_body_bytes,
         max_reply_tokens=args.max_reply_tokens,
