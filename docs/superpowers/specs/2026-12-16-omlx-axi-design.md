@@ -1,91 +1,226 @@
 # omlx-axi: one complete answer from a resident local model
 
-Design for `bigshort2022/omlx`, based on `2dc5fa69e833e30fa5b1dc8a49c5aa3d471f149f`. Reference contracts: `axi-toolkit` at `38e4406`, `docs/contracts/{wire-v1.md,result.schema.json}` and `SPEC-quality-evals.md`. These are design inputs, not proof of compatibility or measured performance.
+Design for `bigshort2022/omlx`, based on `2dc5fa69e833e30fa5b1dc8a49c5aa3d471f149f`. Reference contracts: `axi-toolkit` at `38e4406`, `docs/contracts/{wire-v1.md,result.schema.json}` and `SPEC-quality-evals.md`. These are design inputs, not proof of compatibility, isolation or performance.
 
 ## Decision
 
-Give a sandboxed worker on the same Mac a standalone `omlx-axi ask` command. It reads one prompt, attempts at most one inference, and emits one complete visible answer or a machine-readable error. The worker cannot start, load, change or administer a model. An operator starts the services and preloads the model. Ordinary oMLX clients keep their existing behavior.
+Give a sandboxed worker on the same Mac a standalone `omlx-axi ask` command. One authorization permits at most one inference attempt on a specific, already running local model. Return one complete visible answer or a machine-readable failure when delivery is possible. A worker cannot start, load, change or administer a model. An operator starts the services and preloads the model. Preserve ordinary oMLX clients' existing behavior.
 
-Use a small, separately packaged Node 24 / strict TypeScript ESM client in `apps/omlx-axi/` in the fork. Keep argument parsing, the reusable single-request adapter and the AXI emitter separate. The server does not depend on Node. Use the toolkit as a contract and offline evaluation reference; do not add network execution to its offline runtime. Do not extend `mlx-lm-axi`, which owns model fitting and supervised MLX-C runtimes, or put a privileged operator CLI inside the worker sandbox.
+**First prove one eligible runtime can do this.** A CLI that sends one POST is not proof of one inference. A successful inference is not proof the caller received an answer. Support is disabled until all three contracts below qualify together on a named configuration.
 
-The in-process adapter is the latency baseline. It avoids startup but cannot serve arbitrary shell callers alone. A Python command in the server package shares a language but couples worker distribution to the service environment. The standalone entry point buys a uniform shell contract, not an assumed speedup. No daemon, client queue, bulk scheduler, remote access, stream display, tools, persistent transcript, model fitting or service management.
+## Reasoning from first principles
 
-## Why a client alone is insufficient
+Start with the decision the caller must make: **Can I use this answer? If not, do I know that no inference ran?** Those are different questions. Imagine the connection drops immediately before the server starts work, or immediately after it finishes. The caller sees the same disconnect. Retrying is safe in the first history and can duplicate work in the second. A better timeout cannot tell them apart.
 
-At the base revision, `omlx/gateway.py:142–160` checks that *some* model is loaded. If A disappears while B remains, a request for A still passes that check. `omlx/server.py:1548–1602,5201–5210` resolves profiles and aliases, can fall back, and uses acquisition that may load or switch variants. Neither a prior status snapshot nor the echoed model name proves which engine served a request.
+For each promise, identify the irreversible action, the last component that can prevent it, and what evidence remains if that component fails. Enforce the rule there; do not infer it from a convenient observation elsewhere.
 
-Use a distinct `POST /worker/v1/ask` at **both** hops. Older peers must reject the unknown route, never interpret a missing flag as permission to use general chat. Add no fallback to `/v1/chat/completions`, `/v1/messages` or the upstream server. Unsupported pairs fail closed. Share the existing generation path *after* model selection, not its load-capable selection policy.
+| Promise | Insufficient observation | Decisive evidence and owner |
+| --- | --- | --- |
+| Only authorized work | A local address or a secret read once | Supervisor-controlled channel and atomic grant consumption at the gateway |
+| No model change | Health says a model is loaded | Pool leases the exact resident instance and frozen variant without a load path |
+| Work fits | Free memory observed twice | Runtime atomically charges a conservative allowance against all outstanding work |
+| At most one attempt | One POST or one request ID | Scheduler records first execution and forbids restarting that row |
+| No persistent prompt state | Normal cache store disabled | Every storage path excludes strict data, including recovery and deferred writes |
+| Visible answer only | Nonempty chat content and `stop` | Model-aware parser proves a final answer before any compatibility recovery |
+| Capacity is reusable | Socket closed or abort enqueued | Scheduler acknowledges retirement, including outstanding device work |
+| Caller succeeded | HTTP 200 or a successful write | Caller parsed one valid result and observed exit 0 within its deadline |
 
-## Boundary and request flow
+A client-only check fails when A disappears while B remains: `omlx/gateway.py:142–160` checks for *some* resident model. A gateway-only decision still races selection: `omlx/server.py:1548–1602,5201–5210` can resolve aliases, fall back, load or switch variants. Choose a dedicated `POST /worker/v1/ask` at **both** hops, plus a request policy that reaches the scheduler. Old peers reject the unknown route. Never downgrade to general chat, messages or direct upstream access.
 
-1. **Trusted launcher.** An operator-controlled supervisor retains exclusive custody of both numeric loopback listeners for the job, including through child failure, and verifies the service bindings before handing out access. No check-then-reconnect port discovery. Stop issuing access if custody is lost; stop workers before releasing sockets. The sandbox denies direct upstream connections, other destinations, access to settings, operator keys, token maps and sibling jobs. Owner-only files alone cannot isolate unrestricted processes under the same user. If isolation or listener custody cannot be established, refuse launch.
-2. **Worker.** The launcher passes only this job's random, expiring bearer capability via an inherited read-only descriptor (fd 3); read once and close. Never use argv, environment variables or repository configuration for credentials. Bind the capability to the strict operation, permitted physical model and operator budget. Use `127.0.0.1:18080` only. Disable proxy inheritance, redirects, implicit retries and compressed responses on both strict hops. No token or prompt in diagnostics.
-3. **Gateway.** Authenticate before parsing the body. Strict and legacy credentials are disjoint, including uniqueness checks; reject cross-use before forwarding. No worker access to raw status, health, legacy inference or admin. Check expiry and revocation on every call, revoke on job teardown and do not restore old jobs on restart. The gateway replaces the worker credential with its own protected upstream credential. Require authenticated upstream service, no keyless loopback exception. Only the gateway performs fresh health/status checks under bounded admission. A positive result is not a lease.
-4. **Server.** Authenticate the dedicated route and enforce the same narrow request schema. Require exact physical local LLM identity and a compatible, already running, healthy variant. Reuse the non-awaiting loaded-engine check and lease increment in `omlx/engine_pool.py:2841–2878`; fail before the load-capable `get_engine` path. Do not treat missing variant evidence as proof of compatibility. Reject unloading, failed, initializing, incompatible, lazy-start, distributed, external or internally retrying engines. Never default, alias, remap, switch profiles, attach a draft or load on a miss. Operator unload must drain or cancel protected work, never silently replace it.
-5. **Generation.** Use the leased engine and its tokenizer, one plain user message, non-streaming chat semantics, explicit `tool_choice: none`, no MCP, file processing, custom stops or tool calls. Omitting tools alone does not disable exposed tools (`omlx/server.py:5086–5111`). Share prompt preparation and generation without another model lookup. Identify the actual leased engine in the result. Disabled trace/body logging and sanitized errors are required throughout. Do not persist worker prompts or answers as AXI evidence; disable persistent prompt-cache writes for this profile. Do not claim absence of transient memory use or cache pressure.
-6. **Return.** Buffer one bounded terminal result, not a stream of partial answers. The gateway validates the upstream terminal payload and passes only allowed fields. The CLI validates the complete strict response before serializing once. Treat generated text as data, never instructions or executable next steps.
+The cost is explicit: less recovery and sometimes fewer admissions in exchange for bounded work and honest failure. Optimize **correct, complete answers delivered per arrival within deadline**, subject to these safety rules. Neither tokens generated nor HTTP successes measure that outcome.
 
-## Request and resource policy
+## Contract A: trusted execution environment
 
-`omlx-axi ask --model ID [--max-tokens N] [--timeout-ms N] [--format toon|json]` reads nonblank, strict UTF-8 from stdin. `--help` and `--version` work without credentials or network. Reject unknown or repeated options, noninteger budgets, invalid UTF-8 and oversized input before dispatch. The JSON body contains only `model`, `text` and `max_tokens`; the client resolves the default. No arbitrary URL, headers, flags for raw JSON, or automatic preflight.
+### Isolation and listener custody
 
-| Strict operation | Default | Hard ceiling |
+Treat the requesting job, its input and its environment as untrusted. Trust the operator, supervisor, gateway, server and host OS. For delivery, the supervisor launches the verified CLI directly and observes its own child and pipe, not a result relayed by arbitrary job code. For authorization, assume the job can copy the bearer and send any bytes the channel permits. A file mode cannot isolate unrestricted processes sharing a user. Do not claim protection against a compromised host, administrator or inference service.
+
+The proposed macOS profile uses a signed App Sandbox worker executable with a packaged Node runtime, no network client/server or user-selected file entitlements, no shared app group, and a clean per-job execution identity and container. Run services under a separate identity. Expose only immutable runtime assets, the job's input/output pipes and the two descriptors below. Strip loader and Node injection settings. Deny sibling data, process inspection, settings, token maps, operator keys and alternate network or IPC relays. The worker must not inherit a general-purpose unsandboxed parent channel.
+
+The supervisor binds and retains exclusive listening sockets for `127.0.0.1:18080` and the configured numeric loopback upstream before starting either service. No port sharing or check-then-reconnect discovery. Pass each service only its own listener using inherited descriptors and Uvicorn's pre-bound socket interface, rather than the independent bind in `omlx/gateway.py:324–328`. Verify child identity, socket endpoints and authenticated readiness over supervisor-controlled channels before granting access.
+
+For `ask`, pass a read-only capability pipe on fd 3 and one already connected gateway socket on fd 4. The supervisor makes the connection; the worker cannot open another one. One request per connection, no pooling, pipelining, redirects, proxies, compression, transparent retries or reconnects. The upstream strict hop has the same transport restrictions. Local validation sends no request. Help and version require neither descriptor nor a service. Passing a socket is not proof the sandbox permits its intended use or denies other channels: demonstrate both on each supported macOS/runtime combination or refuse launch.
+
+Keep listener custody through child failure. On loss of custody, service death or control-channel loss, stop issuance, invalidate that service epoch, close outstanding worker channels, and cancel affected work. Stop workers before releasing listeners. Do not hand queued connections or grants to replacement children; drain or discard them and establish a fresh epoch. A gateway restart cannot clear server reservations or quarantine.
+
+### One grant, not a reusable job key
+
+Mint one random expiring bearer capability **per invocation**, not per job. Read fd 3 once and close it; never put credentials in argv, environment, repository files or diagnostics. Bind the grant to its job, service epoch, operation, physical model, approved variant, token ceiling and deadline. Keep grant state only in the trusted control plane. Strict, legacy and upstream credentials must be distinct and checked for uniqueness. No strict access to raw health, status, ordinary inference or administration. Require dedicated authenticated upstream access even on loopback.
+
+Authenticate before reading the body. After validation, bounded admission and readiness checks, atomically recheck scope, expiry, revocation, deadline and cancellation and change `unused` to `spent` immediately before committing to forward. Serialize that decision with revocation. If revocation wins, send no inference POST. If spending wins, never restore the grant, even on a failed send. A duplicate cannot authorize work or prove the first attempt did not run. Revoke unused grants on exit or teardown; never restore them on restart. Expiry bounds permission to start; cancellation or teardown after commitment requests abort, not retroactive proof of refusal.
+
+The gateway replaces the bearer with its own protected credential. Forward an authenticated internal operation ID, approved variant and policy bounds generated by the trusted side, never worker-supplied metadata. Only the gateway performs fresh health/status checks under bounded admission. These are readiness hints, never a lease. Recheck the absolute authorization cutoff at the server before execution. Reject duplicate operation IDs within the service epoch without scheduling work; do not treat a duplicate rejection as evidence about the original. Retain spent IDs until their start cutoff passes and any associated work retires. A replacement server rejects the previous epoch.
+
+## Contract B: strict resident inference service
+
+### Selection and immutable input
+
+Authenticate the dedicated route and independently validate the request and trusted policy. On the pool event loop, check eligibility and increment the lease without an intervening await. Reuse the atomic portion of `omlx/engine_pool.py:2841–2878`, **not** its ability to fill in a missing runtime signature or fall through to `get_engine`. Require an exact physical local LLM ID, known matching construction signature, healthy started instance and qualified scheduler, tokenizer and parser. Reject pending unload, failure, initialization, lazy start, distributed or external execution, and engines unable to enforce this policy. No aliases, defaults, profile switches, fallback, draft attachment, load, start or admission eviction.
+
+Pin the instance and settings generation while preparing one plain user message with explicit `tool_choice: none`. Omitting tools alone permits exposed MCP tools (`omlx/server.py:5086–5111`). No tools, MCP, file preprocessing, custom stops or second lookup. Freeze template, tokenizer, parser, sampling and context settings. Count the exact rendered token IDs including special tokens and submit those same IDs. If the snapshot cannot be honored at execution, refuse before starting. An operator unload must drain or cancel protected work, never substitute another engine.
+
+### Atomic admission
+
+Bound concurrent body readers before buffering. At the gateway reserve a shared inference slot and, for more than 8,192 requested tokens, the single long-job allowance in one operation **before** readiness checks. Reject excess immediately; no unbounded queue. This limits contention, not fairness. Transport slots are not runtime reservations.
+
+The server independently accounts for strict running slots, long jobs and memory through retirement. Let `P` be the rendered prompt length, `N` the requested completion ceiling including reasoning, and `C` the effective context. Require `P + N <= C`. For the qualified variant derive a conservative incremental charge `R(P,N)` from:
+
+- KV storage for `P + N` positions, rounded up to allocator blocks using the actual per-layer layout, precision, metadata and alignment; assume no reusable prefix;
+- peak prefill and decode workspace for the permitted batch shape, plus request buffers and any per-row state not already charged.
+
+At one serialized admission point check and charge both slot limits and `base + outstanding + R(P,N) + headroom <= operator memory limit`. `base` covers resident weights and other unreserved runtime use; `outstanding` covers committed work, including ordinary rows and quarantined requests, without double-counting their live allocations. Headroom covers allocator uncertainty and external demand. Freeze the estimator, headroom and supported shapes per qualified configuration. If legacy growth cannot be bounded without changing legacy policy, reserve its worst-case allowance or refuse strict overlap. A free-memory sample is not a reservation.
+
+Reject unknown fit or insufficient capacity before inference. When known, report the largest `N` satisfying context, resource, job and route ceilings at that decision, not a promise of future availability. Never trim input or silently lower a default or explicit request. A reservation prevents competing admissions from spending the same allowance; it cannot guarantee physical memory against other processes. Keep runtime memory protections. On pressure fail affected strict work rather than spilling, retrying or evicting to admit it.
+
+### One attempt, including recovery
+
+The server owns the task, lease and reservation before scheduler submission. Assign an immutable strict policy and stable operation ID before crossing into the executor. Track insertion even if the awaiting coroutine is cancelled. The scheduler is authoritative for these transitions:
+
+| State | Permitted transition | Required effect |
+| --- | --- | --- |
+| Admitted, not started | Start or refuse | Atomically mark started before the first model forward, including prefill; refusal fences any pending insert from starting |
+| Started | Continue, finish or abort | Only advance the same live row; never clear progress and restart it |
+| Aborting | Retire or quarantine | Prevent further scheduling, drain outstanding work and acknowledge cleanup |
+| Finished | Retire or quarantine | Seal the genuine terminal evidence; do not start another generation |
+| Quarantined | Retire after proof or verified operator recovery | Keep every affected reservation and engine protection charged |
+| Retired | None | No pending insert, executable row, outstanding device work or deferred writer for this operation; release once |
+
+Pausing between chunks with intact in-memory state and resuming at the next token is the same attempt. Replaying a processed prefix, recreating a lost row, restarting decode, repeating a failed packed forward, or continuing with a second generation is not. Count work at the scheduler, not by HTTP calls or request IDs. No hidden retry below the scheduler either.
+
+At the base revision packed and pressure failures can retry prefill (`omlx/scheduler.py:8313–8340,8509–8514`). Interrupted prefill, cache corruption and generation overflow can reschedule running requests (`omlx/scheduler.py:16584–16640`); `tests/test_scheduler.py:5960–5992` shows partial output being cleared. At **each** recovery decision, exclude started strict rows from replay. Preserve an unaffected row if its state is intact; if a shared reset destroys it, fail it explicitly. Never cancel unrelated work merely because a neighbor disconnected. Retain ordinary recovery for legacy rows. If the runtime cannot separate these policies, that batch configuration is ineligible.
+
+### No persistent worker state
+
+Make non-persistence a property of the row and every derived buffer, not a request header. Keep strict KV and partial output request-local and transient. Do not publish them into shared caches that can later flush. Exclude strict data from prompt, prefix, terminal and boundary snapshots, cancellation retention, pressure spill, recovery, deferred writes and shutdown drains. Check before enqueueing a writer, not just at final completion. Do not write prompts, answers, token IDs, KV, reasoning or tool payloads to logs, traces, transcripts, AXI evidence or diagnostics. Allow only sanitized counters and timings.
+
+In particular, ordinary abort requests can ask to keep cache (`omlx/engine_core.py:948–949`), and memory requeue can store live rows on SSD (`omlx/scheduler.py:16117–16184,16226–16274`). A mixed batch must never send a strict row through that store. If selective handling is impossible, fail and retire strict rows safely before legacy recovery or reject the configuration. This is an application persistence guarantee, not a claim about OS paging, transient memory, cache pressure or host forensics.
+
+### Visible answer and terminal evidence
+
+Use non-streaming semantics. Classify channels **before** legacy recovery, using the frozen template's initial channel and model-specific parser. Ordinary chat calls `extract_thinking` (`omlx/server.py:5533–5543`); `omlx/api/thinking.py:292–319` can promote an unclosed reasoning block into content. That fallback is forbidden here. An unterminated reasoning channel, including one opened by the prompt, ambiguous boundary, reasoning-only result or withheld tool payload is `INCOMPLETE_ANSWER` even with `stop`. Do not reject literal tag examples already proven to be visible text. Reject unsupported parsers at selection. Validate nonblank content without trimming the returned text.
+
+Require a genuine terminal event, not a defaulted reason. Upstream success is a complete HTTP 200 with one UTF-8 JSON object, actual leased model ID, exactly one index-zero assistant choice, explicit `stop`, nonblank visible string, no calls, reasoning or error fields, and nonnegative integer usage. Prompt count must match `P`, completion count include reasoning and stay within `N`, and total equal their sum. Reject duplicate keys, conflicting framing, trailing objects and late errors. General chat can emit whitespace then an error (`omlx/server.py:3333–3378`); do not reuse its keepalive response writer. `stop` proves protocol completion, not factual accuracy.
+
+The gateway validates and projects only `model`, `answer`, `finishReason` and `usage` (`promptTokens`, `completionTokens`, `totalTokens`). Validate again at the adapter boundary. Generated text is data, never executable instructions. Never return a prefix, regenerate with `--full`, join generations or save a retrieval artifact.
+
+### Failure evidence across both hops
+
+Both strict hops use this closed failure shape, separate from AXI stdout. Example of a busy refusal:
+
+```json
+{"version":"1","execution":"not_started","code":"RATE_LIMITED","retryable":true}
+```
+
+Require exactly these fields, plus optional nonnegative integer `safeMaxTokens` only for `BUDGET_EXCEEDED`. Bind the upstream response to the current operation with one matching `X-Worker-Operation-Id` header set by the gateway and echoed by the server; strip it before returning to the worker. Use one dedicated connection per request. Never forward raw exceptions, prompts or provider bodies. The status is diagnostic; the validated envelope supplies the evidence.
+
+| Execution | Who may assert it | Codes and retry rule |
+| --- | --- | --- |
+| `not_started` | Gateway before forward commitment, or server after it proves no forward ran and no pending insert can run | `INVALID_INPUT`, `AUTH_REQUIRED`, `FORBIDDEN`, `UNSUPPORTED_CAPABILITY`, `MODEL_NOT_RESIDENT`, `BUDGET_EXCEEDED`, `RATE_LIMITED`, `TIMEOUT`, `CANCELLED`, `PROVIDER_ERROR`; only a transient `RATE_LIMITED` may be retryable |
+| `started` | Server with confirmed execution and a known failed or incomplete terminal outcome, or gateway with equivalent validated terminal evidence | `PROVIDER_ERROR`, `INCOMPLETE_ANSWER`, `OUTPUT_LIMIT`; never retryable |
+| `unknown` | Either hop when execution or terminal evidence is missing after possible dispatch | `OUTCOME_UNKNOWN` only; never retryable |
+
+Use 400 for invalid input, 401/403 for credentials, 404 for unsupported capability, 409 for nonresidency or cancellation, 422 for budget or incomplete answer, 429 for busy, 504 for proven timeout, 500 for provider or encoding failure and 502 for unknown. Accept only matching strict failures. An identified old peer rejecting an unsupported route before forwarding can be refused locally; a bare HTTP error after possible dispatch is not proof. A 503 before forwarding can be translated from local readiness evidence; a bare 503 afterwards is unknown.
+
+Once a hop might have sent the POST, it cannot assert `not_started` on its own. Preserve trustworthy downstream evidence or weaken it to `unknown`, never strengthen it. A server that still controls the response can report a known serialization failure after execution; a truncated transmission cannot convey that proof. A complete, verified answer too large to encode is `OUTPUT_LIMIT`; exceeding a receive cap before terminal proof is unknown. No automatic retries, even on 429. `retryable` means a caller may seek **fresh** authorization, never replay a spent grant.
+
+### Cancellation and retirement
+
+Monitor downstream loss before headers and throughout execution. If cancellation wins before commitment, suppress dispatch. Otherwise request abort by operation ID. Fence pending executor insertion and wait for the scheduler's retirement acknowledgment, not just collector cleanup or the deferred abort return (`omlx/engine_core.py:895–949`). A late insertion must see the cancellation fence. Do not reuse an ID. The server cleanup owner outlives HTTP cancellation.
+
+Bound transport cleanup and release each transport slot exactly once even if close fails. Independently retain engine protection, memory, strict slot and long allowance until retirement. On missing acknowledgment quarantine the affected capacity; refuse work against it until proof arrives or the operator verifies teardown of the old runtime and device work. A timeout, new gateway, empty collector or disconnected socket is not that proof. The caller need not wait for retirement.
+
+## Contract C: worker command and delivery
+
+### Invocation and budgets
+
+Package a standalone Node 24 / strict TypeScript ESM client in `apps/omlx-axi/`. Separate argument parsing, the reusable single-request adapter and AXI emission. The server has no Node dependency. The in-process adapter avoids startup but cannot serve arbitrary shell callers; a Python entry point couples distribution to the service environment. Choose the CLI for interoperability, not assumed speed. Keep the toolkit offline and `mlx-lm-axi` responsible for model fitting and supervised MLX-C runtimes. No worker daemon, queue, bulk scheduler, remote access, streaming display, tools, transcript or service management.
+
+`omlx-axi ask --model ID [--max-tokens N] [--timeout-ms N] [--format toon|json]` reads nonblank strict UTF-8 from stdin. Reject unknown or repeated flags, noninteger budgets, invalid UTF-8 and oversized input before sending. The JSON body contains only `model`, `text` and `max_tokens`; resolve the default explicitly. No arbitrary URL, headers, raw JSON mode or client preflight. `--help` and `--version` work offline.
+
+| Strict operation | Initial policy | Hard ceiling |
 | --- | ---: | ---: |
-| Generated tokens, including reasoning | 8,192 | 32,768 |
+| Generated tokens including reasoning | 2,048 pilot default | 32,768 |
 | Total deadline | 900,000 ms | 7,200,000 ms |
-| Serialized request body per hop | 1 MiB | 1,048,576 bytes |
-| Response body per hop | 4 MiB | 4,194,304 bytes |
-| Final encoded AXI result including framing | 4 MiB | 4,194,304 bytes |
-| Shared gateway inference slots | 2 | At most 2 available to strict workers |
+| Serialized request per hop | 1 MiB | 1,048,576 bytes |
+| Response per hop | 4 MiB | 4,194,304 bytes |
+| Final AXI result including framing | 4 MiB | 4,194,304 bytes |
+| Shared gateway inference slots | 2 | At most 2 for strict workers |
 | Requests budgeting more than 8,192 tokens | 1 | 1 within shared slots |
 
-Token and millisecond budgets start at 1. The operator can tighten limits, never raise the hard ceilings. Legacy body/reply defaults of 262,144 bytes and 2,048 tokens do not constrain the new route and are not raised. Apply byte limits to the actual serialized bytes, not character counts or token estimates. Count all received bytes, even chunked data and whitespace. Bound concurrent body reads and reject excess before buffering; reserve shared inference capacity and the long-job allowance atomically before readiness checks, not after dispatch. No unbounded waiting queue. Return a typed busy refusal when full. One long-job slot limits contention; it does not reserve capacity against ordinary callers or guarantee fairness. The server must independently enforce the strict running-job limits through retirement, even after a gateway slot is released.
+Token and millisecond budgets start at 1. Operators may tighten, never raise hard ceilings. Legacy defaults of 262,144 bytes and 2,048 tokens remain independent. Enforce limits on actual serialized bytes at each boundary, including chunked data, whitespace and escaping. Bound stdin before serialization too. Refuse over-budget requests rather than silently clamping.
 
-After acquiring the lease, count the exact templated prompt, including special tokens. The admissible reply is the minimum of the route ceiling, job policy, remaining effective context and verified resource allowance. Reject unknown or insufficient capacity before generation, reporting the safe maximum when known. Never trim the prompt, silently lower the requested or default budget, or evict another model to admit a request. Keep existing runtime memory protections. A long budget is not a reservation of visible text or a promise to finish within the deadline. Even 8,192 tokens may be too many for a small context. At an illustrative 10 generated tokens/s, 32,768 tokens take about 55 minutes before prompt processing; request a longer deadline explicitly when needed.
+**A ceiling is not a target.** At an illustrative 10 tokens/s, 8,192 generated tokens consume 819.2 of 900 seconds before startup, contention, prefill and delivery. At that rate 32,768 take about 55 minutes. The pilot default is a conservative starting point, not a measured optimum. Compare 2,048, 4,096 and 8,192 under the same deadline on development tasks; choose the smallest with the highest deadline-complete yield that passes the quality and short-call tail gates below. Freeze it before held-out evaluation and publish it with the qualified profile and help. Larger requests require explicit budgets; a longer deadline is never inferred.
 
-## Completion, deadlines and cancellation
+### Deadline and stdout
 
-The strict upstream success contract retains chat's one index-zero assistant choice, actual leased model ID, visible text, finish reason and usage. Require complete HTTP 200 framing and exactly one well-formed UTF-8 JSON object, unique keys, no error, matching identity, explicit `stop`, nonblank string content, no calls and consistent nonnegative integer usage within budget. No synthesized success. The gateway projects only `model` (leased ID), `answer`, `finishReason` and `usage` (`promptTokens`, `completionTokens`, `totalTokens`, with total equal to their sum). The adapter validates this projection and returns it as AXI `data`. Never substitute private reasoning. The worker receives no tool arguments or raw server errors. Preserve returned visible text exactly. A normal stop proves protocol completion, not factual accuracy.
+The supervisor timestamps caller arrival before process startup or stdin. Set the hard deadline to arrival plus the lesser of the requested timeout (or default) and the operator limit. Use the same timeout parser as the CLI. Bind this cutoff to the grant and pass it to the child as trusted launch metadata, not a credential. Use a common host monotonic clock for the cutoff, not process-relative clock origins. Each HTTP hop accepts one positive decimal `X-Worker-Timeout-Ms`, caps it by the remaining grant lifetime and local policy, starts a local absolute deadline and subtracts elapsed time before forwarding. Never reset on activity. The outer watchdog remains authoritative across transit, blocked event loops and shutdown.
 
-`length`, unknown stop, reasoning-only output, duplicate fields, malformed usage, wrong identity and byte overflow are not successful answers. A 200 alone is insufficient: general chat can send whitespace then an error (`omlx/server.py:3333–3378`). Reject ambiguous framing and late errors. Never emit a prefix, join a second generation, issue `--full` to regenerate or save a retrieval artifact.
+Cover stdin, connect, admission, headers, body, validation, encoding, output and process exit. Buffer a bounded result and serialize once. Use a supervised pipe and respect backpressure. On a broken or stalled pipe stop writing, never append a second envelope, and exit nonzero if possible. At the deadline the independent supervisor closes the channel, terminates the worker and requests cancellation; cleanup is separately bounded. A caller accepts success only after parsing one entire valid result and observing exit 0 **by the deadline**. A complete but late result, fragment, absent output or kill is not success and never authorizes replay. Delivery failure does not undo inference.
 
-Start a monotonic deadline before stdin. Pass a decreasing remaining-time budget in `X-Worker-Timeout-Ms` (one positive decimal integer), capped at each hop by local policy; each hop enforces its own absolute deadline and subtracts time spent before forwarding. Do not reset timers on activity. Bound input, connect, admission, headers, body, validation and emission. Monitor downstream cancellation throughout, including before headers. Suppress dispatch if cancellation already won. No automatic retries, redirects, alternative routes or continuation, even on 429 or 503.
+### AXI worker profile
 
-Transport and generation have distinct lifetimes. Close upstream resources with bounded cleanup and return each transport slot exactly once, even on close failure. The server owns the task and lease before any response write. Cancel only the affected request, request scheduler abort and confirm retirement before releasing engine protection. If retirement cannot be confirmed, quarantine the affected capacity, including its long-job allowance, and refuse further strict work against it until retirement or operator recovery. A disconnected socket does not prove GPU work stopped (`omlx/engine_core.py:921–949`). The CLI never waits indefinitely for this cleanup. At-most-one dispatch is not exactly-once execution.
+Reuse toolkit v1 result schema, not v0 execution authorization. Exceptions: this profile permits the single local operation and treats the answer as indivisible data, not detail subject to a 1,000-code-point preview. Default TOON and requested JSON must decode to the same result. Use string `schemaVersion: "1.0"`, `command: ask`, `context.scope` identifying the local worker operation and `context.source` of `local` before sending or `live` after dispatch. Include profile version, safe phase, monotonic elapsed milliseconds through validation and, when relevant, sanitized cause and safe budget. No raw paths, credentials or input. Empty `evidence` and `nextSteps` arrays require `noNextStepsReason` explaining why no automatic next step is appropriate.
 
-## AXI worker profile
-
-Reuse the toolkit v1 result schema, not its v0 execution authorization. Explicit exceptions: this profile allows the single local operation and treats an answer as indivisible data, not long detail subject to a 1,000-code-point preview. TOON by default and JSON on request must decode to the same result. Use `schemaVersion: 1.0` as a string, `command: ask`, `context.scope` identifying the local worker operation and `context.source` of `local` before network use or `live` after dispatch. Include the worker profile version, safe phase, monotonic elapsed milliseconds through validation and, when relevant, sanitized cause and safe budget in context. No raw paths, tokens or input. Use empty `evidence` and `nextSteps` arrays with `noNextStepsReason` explaining why no automatic follow-up is appropriate.
-
-| Outcome | Result and process exit |
+| Outcome | AXI result and exit |
 | --- | --- |
-| Valid terminal answer | `ok`, answer data, null error, 0 |
-| Invalid syntax, missing input or invalid local budget | `error`, `USAGE` or `INVALID_INPUT`, 2 |
+| Valid terminal answer | `ok`, projected answer data, null error, 0 |
+| Invalid invocation, input or local budget | `error`, `USAGE` or `INVALID_INPUT`, 2 |
 | Proven pre-dispatch timeout or cancellation | `error`, `TIMEOUT` or `CANCELLED`, 1 |
-| Auth, incompatible route, nonresident engine, capacity or context refusal | `error`, `AUTH_REQUIRED`, `FORBIDDEN`, `UNSUPPORTED_CAPABILITY`, `MODEL_NOT_RESIDENT`, `RATE_LIMITED` or `BUDGET_EXCEEDED`, 1 |
-| Known terminal failure or proven incomplete answer | `error`, `PROVIDER_ERROR`, `INCOMPLETE_ANSWER` or `OUTPUT_LIMIT`, 1 |
-| Possible dispatch without trustworthy terminal evidence, including an ambiguous 502, disconnect, timeout or truncated transport | `error`, `OUTCOME_UNKNOWN`, 1 |
+| Validated remote failure | `error`, mapped strict code, 1 |
+| Known local encoding overflow after validated success | `error`, `OUTPUT_LIMIT`, 1 |
+| Possible dispatch without trustworthy terminal evidence | `error`, `OUTCOME_UNKNOWN`, 1 |
 
-Every error has null data and a closed `code`, safe `message`, `retryable` object. Set `retryable` false for unknown outcomes and after generation; only a proven transient pre-generation refusal can indicate safe retry by the caller. Distinguish a valid answer too large to encode from a receive overflow before completion, which leaves the outcome unknown. No success until the caller parses one entire result and observes exit 0. A fatal kill or broken output pipe can prevent delivery; absence or a fragment is not success and must not trigger replay.
+Errors have null data and a closed error object containing `code`, safe local `message` and boolean `retryable`. Apply the evidence rules above. The CLI never retries. A missing envelope is a transport failure, not an invented server result.
 
-## Evidence and release gates
+## Qualification and release order
 
-Seven independent algorithm, networking and reuse reviews converged after cross-examination on the dedicated route, a single bounded attempt and server-owned lease. The strongest counterexample to client-only protection was eviction between readiness and dispatch. The strongest objection to a standalone process is startup cost. These are static findings and testable hypotheses, not measured wins.
+Follow the fork's new-subsystem discussion rule before implementation. Qualify the runtime first, then isolation and transport, then the CLI. Each gate is independently blocking; passing an easier layer cannot compensate for a failed one. Static review is not runtime evidence. Live trials require separate permission.
 
-**Offline first.** Use deterministic synthetic fixtures and controlled interleavings, no real models, credentials or outside network. Check actual responses, effects, slot counts, retirement and lease balance. Preserve ordinary route behavior and test new/old combinations in both directions. Include:
+### 1. Runtime safety
 
-- Cross-scope, revoked and expired tokens, wrong listener, direct upstream and file denial, proxy/redirect attempts and redaction on success, denial and failure. Verify isolation separately in a disposable supervised local environment before any real workload.
-- A evicted with B resident and fallback enabled; variant mismatch, pending unload, failed engine, unsupported engine, cancellation just after lease. Require zero load/start, fallback, draft attachment, generation or admission eviction on refusal.
-- Token values 0, 1, 8,192, 8,193, 32,768 and 32,769; exact remaining context and one over; reduced policy; unknown fit. Exact and one-over byte limits for each representation, escaped Unicode, a 1,001-code-point answer, embedded quotes, newlines and `status: error` as inert text. Round-trip both formats.
-- Late 200 errors, duplicate finish fields, length stop, wrong model, malformed usage, truncated framing, stalled headers, whitespace drips, early disconnect, failed close and delayed scheduler retirement. Assert one terminal result where deliverable, no partial success or second POST, bounded wait and no premature release.
-- One long and one short call, two long calls, third arrival, legacy overlap and abandoned long work. No capacity leak, limit overrun or hidden retry.
+Start offline with synthetic fixtures and controlled interleavings, no real models, credentials or outside network. Observe actual forward progress, admission balances, terminal effects and storage writes, not just HTTP counts. Then demonstrate the same invariants together on one named resident model, variant, scheduler, parser, cache configuration and Mac before authorizing real worker workloads.
 
-**Paired evaluation.** Freeze revisions, task oracles, Mac, resident model and variant, sampling, cache state, background load, deadlines and input/output budgets before testing. Compare the CLI with the same adapter in process over the same strict route, not a less safe baseline. Randomize paired order and reset comparable state. Separately compare normal-client behavior against fork main on the same machine. Live model trials require separate permission; do not infer a speedup from static inspection.
+| Controlled case | Required observation |
+| --- | --- |
+| A evicted while B remains with fallback enabled; pending unload, failed, lazy or unsupported engine; missing or mismatched signature | Zero load, start, fallback, switch, draft attachment, generation or admission eviction |
+| Change settings between readiness, lease and prompt preparation | Same pinned variant and token IDs throughout or refusal before first forward |
+| Race two individually affordable requests whose sum exceeds the allowance | Only one charge succeeds; no double spending or unsafe eviction |
+| Cancel ordinary A while strict B decodes; reverse the roles | No regeneration of B, no unrelated cancellation; intact rows continue, lost strict state fails explicitly |
+| Inject packed prefill failure, pressure retry, cache corruption after partial decode and generation overflow | No second attempt or replayed prefix; ordinary recovery remains available |
+| Trigger pressure requeue with mixed rows, normal completion, cancellation, snapshots, deferred flush and shutdown | Inspect writer inputs and disposable storage after drain: zero persistent strict data, including derived KV; legacy-only control still stores when enabled |
+| Stop with unclosed model- or prompt-opened reasoning, closed reasoning only, literal tags in a proven answer, tool payload or length stop | Only the genuine visible answer succeeds, byte-for-byte; private data never crosses the boundary |
+| Cancel immediately after lease and during executor insertion; delay abort acknowledgment | No late start after refusal, no phantom row, no premature release; quarantine remains charged until verified retirement |
 
-Time externally from caller arrival through parsed result and process exit, including startup and failures. Report count, p50/p95, completed answers per arrival within deadline, refusal, timeout, incomplete and unknown rates. Separate successes from all attempts. Stratify concurrency 1/2/3, short (2,048), default and maximum budgets; record actual generated tokens and cached prompt tokens. Compare short-call tails with and without long traffic. A larger requested budget is not evidence of a longer generated answer. Do not label keepalive bytes as first-token latency. Consider scheduling only if matched bursts improve deadline-complete yield without sacrificing short-call tails or safety.
+### 2. Supervisor, gateway and transport
 
-Require all deterministic and safety assertions, no unresolved high/critical defect, 30 development and at least 10 independent held-out tasks, at least three repeats per arm, at least 95% macro success separately per split and no regression over two percentage points. Expected refusal counts only against its predeclared oracle. Missing repeats or independent review block qualification. Report exact counts, Wilson intervals for binary outcomes and paired case-level bootstrap intervals for deltas. For efficiency claims use at least 20 predeclared verbose pairs and full task token accounting; target 25% median reduction without quality loss or more intervention. Otherwise document the measured interoperability benefit or leave efficiency unqualified. Never shorten an answer to win a metric.
+Use disposable supervised local services with synthetic inputs and test-only grants. Demonstrate actual macOS denials, not merely entitlement or configuration inspection.
+
+- Verify inherited gateway access works while direct upstream, new connections, alternate IPC, sibling jobs, settings and key files are denied. Exercise wrong listener, child death, proxy and redirect attempts, cross-scope credentials, expiry and redaction on success, refusal and failure.
+- Race two uses of a grant and revoke during body upload. At most one forward; revocation before commitment yields zero. Restart the gateway during active generation: no restored grant, second dispatch, lost quarantine or release based on connection loss.
+- Exercise new/old pairs both ways, pre-forward readiness failure, post-forward bare 503, valid refusal, serialization failure, wrong operation ID, late 200 error, duplicate fields, wrong model, malformed usage, truncated framing and receive overflow. Assert the exact evidence class, retry flag and absence of fallback.
+- Stall headers, drip whitespace, disconnect early, fail close and abandon long work. Exercise one long plus one short, two long, a third arrival and legacy overlap. Check bounded wait, exactly-once slot return and server limits through retirement.
+
+### 3. CLI and caller
+
+- Exercise token values 0, 1, 2,048, 4,096, 8,192, 8,193, 32,768 and 32,769; exact remaining context and one over; reduced policy and unknown fit. Test exact and one-over byte limits for every representation, invalid UTF-8, escaped Unicode, a 1,001-code-point answer, quotes, newlines, significant whitespace and `status: error` as inert text. Round-trip both formats against the pinned schema.
+- Block stdout indefinitely after successful inference, break the pipe mid-write and delay exit after a complete write. Verify the external watchdog bounds caller wait, no second result or POST occurs, and late or partial output never counts as success.
+
+### 4. Quality and performance evidence
+
+Freeze revisions, task population, oracles, exclusions, sample size, Mac, variant, sampling, cache state, background load, deadlines and budgets before confirmation. Randomize paired order and reset comparable state. Compare CLI against the same adapter in process over the same strict route. Separately compare ordinary clients against fork main on the same machine. Do not use a less safe baseline for strict performance claims.
+
+Time externally from arrival through parsing and exit, including failures. Report counts, p50/p95, correct deadline-complete answers per arrival, refusals, timeouts, incomplete and unknown outcomes. Separate successful latency from all arrivals. Stratify concurrency 1/2/3, short, selected default and maximum budgets; record actual generated and cached prompt tokens. Measure short-call p95 with and without long traffic. For default selection require no increase in matched short-call p95 against the 2,048 policy under the same traffic mix and at least 95% development macro success. If none qualifies, do not release a default. Keepalive bytes are not first-token latency. Consider scheduling only if matched bursts improve yield without sacrificing short-call tails or safety.
+
+**Pilot, not a reliability claim.** Use 30 development and at least 10 independent held-out pilot tasks, at least three paired repeats per task per arm. Score each run against its predeclared oracle; a refusal passes only when expected. Average within task, then equally across tasks. Require at least 95% macro success separately per split and no observed regression over two percentage points. Missing repeats block qualification. Ten perfect independent tasks have a two-sided 95% Wilson lower bound of about 72%; three repeats do not create thirty independent tasks.
+
+**Confirmatory gate.** Use a fresh, independently sampled held-out set, never pilot tasks used to tune policy. Predeclare exactly three paired runs per task per arm for the primary endpoint: a task passes only if all three meet its oracle by deadline. Report exact counts and two-sided 95% Wilson intervals over independent task outcomes. Require the candidate's lower bound to be at least 95%. Report paired candidate-minus-baseline deltas with 95% paired task-bootstrap intervals, resampling whole tasks with both arms and all repeats together.
+
+For the two-percentage-point non-inferiority gate, use a conservative bound that still works when the bootstrap sees no discordant pairs. Count tasks where baseline passes and candidate fails. The true net regression cannot exceed this harm probability. Require its one-sided 95% exact binomial upper bound to be below 2% for each required comparison. Even with zero harms this takes at least 149 independent tasks (`1 - 0.05^(1/n) < 0.02`); plan larger samples for expected failures before collecting data. Do not add cases until a result passes. Insufficient evidence is inconclusive, not equivalence. Report separate results for strict and legacy comparisons. No reliability claim beyond the sampled population.
+
+**Efficiency is optional.** Compare TOON against JSON by encoding the same captured synthetic or explicitly approved evaluation results in memory, with the same consuming tokenizer. Report framing and answer costs separately. For a workflow efficiency claim, predeclare at least 20 verbose paired tasks against the same strict adapter's JSON workflow, include all task tokens and interventions, and require at least 25% median reduction without quality loss or more intervention. Never shorten the answer to win. Otherwise report the interoperability result and leave efficiency unqualified.
 
 ## Adoption and rollback
 
-Before implementation, follow the fork's new-subsystem discussion rule. Qualify the server invariant before granting worker credentials. Enable the strict operation only for supervised jobs whose isolation was demonstrated. If a gate fails, stop issuing capabilities, revoke active access, drain or quarantine work, and disable strict routing before rolling back either peer. Never downgrade workers to ordinary chat. The existing operator and general inference surfaces remain independent.
+Require all deterministic assertions, independent review, no unresolved high/critical defects and the applicable qualification gates. The pilot permits only supervised evaluation; general release requires confirmation. Publish the exact qualified configuration and limits. Requalify affected gates when runtime, parser, sandbox, model variant or policy changes. Unsupported configurations fail closed.
+
+On failure stop issuing capabilities, revoke access, disable new strict admissions, drain or quarantine outstanding work and disable strict routing before rolling back either peer. Never downgrade workers to ordinary chat. Leave operator and ordinary inference surfaces independent.
