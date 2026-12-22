@@ -1476,6 +1476,13 @@ def test_the_subtests_roll_up_line_does_not_vote():
     assert classify_by_rules(arrival["events"], test=arrival["test"], rules=RULES) == (
         "assertion"
     )
+    one_subtest = (
+        '<testsuite><testcase classname="t" name="subtests">'
+        '<failure message="TimeoutError: slow"/>'
+        '<failure message="contains 1 failed subtest"/></testcase></testsuite>'
+    )
+    (arrival,) = arrivals_from_junit(one_subtest)
+    assert diagnostics(arrival) == ["TimeoutError"]
     assert diagnostic_of("contains 1 failed subtest") == "contains 1 failed subtest"
 
 
