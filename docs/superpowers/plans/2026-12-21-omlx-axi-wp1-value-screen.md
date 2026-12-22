@@ -466,6 +466,7 @@ def test_a_negative_gain_is_a_miss_not_an_error():
     assert shares["total"] == 0
     assert shares["incremental"] < 0
     assert misses(shares | ENOUGH_WORK, FLOORS) == ["total", "incremental"]
+    assert recovery(100, 70, -50)["total"] is None
 
 
 def test_zero_or_missing_baselines_are_unavailable_not_savings():
@@ -478,25 +479,27 @@ def test_zero_or_missing_baselines_are_unavailable_not_savings():
 
 
 def test_impossible_inputs_block_every_floor():
-    assert screen_control(POPULATION | {"maxAvoidable": 100_000}, FLOORS) == {
-        "optimisticB": -18_000,
-        "impossible": ["maxAvoidable"],
-        "misses": [],
-        "unavailable": EVERY_FLOOR,
-    }
-    for change in ({"minOverhead": -1}, {"maxCredited": 500}):
-        outcome = screen_control(POPULATION | change, FLOORS)
-        assert outcome["impossible"] == list(change)
-        assert outcome["unavailable"] == EVERY_FLOOR
+    for change in ({"maxAvoidable": 100_000}, {"minOverhead": -1}, {"maxCredited": 500}):
+        assert screen_control(POPULATION | change, FLOORS) == {
+            "optimisticB": None,
+            "impossible": list(change),
+            "misses": [],
+            "unavailable": EVERY_FLOOR,
+        }, change
+    negative_whole = screen_control(POPULATION | {"E": -5, "maxAvoidable": 0}, FLOORS)
+    assert negative_whole["impossible"] == ["E"]
 
 
 def test_unknown_inputs_are_unavailable_not_errors():
-    assert screen_control(POPULATION | {"E": None}, FLOORS) == {
-        "optimisticB": None,
-        "impossible": [],
-        "misses": [],
-        "unavailable": ["total", "incremental"],
-    }
+    for name in ("E", "maxAvoidable", "minOverhead"):
+        assert screen_control(POPULATION | {name: None}, FLOORS) == {
+            "optimisticB": None,
+            "impossible": [],
+            "misses": [],
+            "unavailable": ["total", "incremental"],
+        }, name
+    absent = {key: value for key, value in POPULATION.items() if key != "maxCredited"}
+    assert screen_control(absent, FLOORS)["unavailable"] == ["verifiedWork"]
 
 
 def test_payback_needs_prices_and_a_positive_net_benefit():
@@ -506,6 +509,8 @@ def test_payback_needs_prices_and_a_positive_net_benefit():
     assert break_even_months(1000, 50, 50) is NEVER
     assert break_even_months(1000, None, 50) is None
     assert break_even_months(-1, 300, 50) is None
+    assert break_even_months(1000, 100, -400) is None
+    assert break_even_months(1000, 299.99, 50) == Fraction(100_000, 24_999)
 
 
 def test_a_cheaper_first_pass_loses_after_redo():
@@ -548,18 +553,25 @@ POPULATION_FIELDS = (
 )
 
 
+def _exact(value) -> Fraction:
+    """The number as written, so the float 0.1 is one tenth."""
+    return Fraction(str(value)) if isinstance(value, float) else Fraction(value)
+
+
 def ratio(numerator, denominator) -> Fraction | None:
     """Exact ratio, or ``None`` when the denominator cannot support one."""
     if numerator is None or denominator is None or denominator <= 0:
         return None
-    return Fraction(numerator) / Fraction(denominator)
+    return _exact(numerator) / _exact(denominator)
 
 
 def recovery(a, e, b) -> dict[str, Fraction | None]:
     """Total (1 - B/A), rules (1 - E/A) and incremental (1 - B/E) recovery."""
 
     def saved(base, used):
-        return None if base is None or used is None else ratio(base - used, base)
+        if base is None or used is None or used < 0:
+            return None
+        return ratio(base - used, base)
 
     return {"total": saved(a, b), "rules": saved(a, e), "incremental": saved(e, b)}
 
@@ -579,11 +591,15 @@ def impossible(population: Mapping) -> list[str]:
     """
     known = {name: population.get(name) for name in POPULATION_FIELDS}
     limits = {"maxAvoidable": known["E"], "maxCredited": known["answerRequired"]}
+
+    def above_limit(name, value):
+        limit = limits.get(name)
+        return limit is not None and limit >= 0 and value > limit
+
     return [
         name
         for name, value in known.items()
-        if value is not None
-        and (value < 0 or (limits.get(name) is not None and value > limits[name]))
+        if value is not None and (value < 0 or above_limit(name, value))
     ]
 
 
@@ -607,11 +623,12 @@ def screen_control(control: Mapping, floors_percent: Mapping[str, int]) -> dict:
     Impossible inputs are not scored: every floor becomes unavailable.
     """
     wrong = impossible(control)
-    b = optimistic_b(
-        control.get("E"), control.get("maxAvoidable"), control.get("minOverhead")
-    )
+    b = None
     shares: dict = {}
     if not wrong:
+        b = optimistic_b(
+            control.get("E"), control.get("maxAvoidable"), control.get("minOverhead")
+        )
         shares = recovery(control.get("A"), control.get("E"), b)
         shares["verifiedWork"] = ratio(
             control.get("maxCredited"), control.get("answerRequired")
@@ -624,17 +641,19 @@ def screen_control(control: Mapping, floors_percent: Mapping[str, int]) -> dict:
     }
 
 
-def break_even_months(build_cost, monthly_benefit, monthly_ongoing):
+def break_even_months(
+    build_cost, monthly_benefit, monthly_ongoing
+) -> Fraction | str | None:
     """Months to repay the build cost, as an exact fraction.
 
-    ``None`` when a price is unknown or the build cost is negative, so no
-    monetary claim is made. ``NEVER`` when the monthly net benefit is not
-    positive.
+    ``None`` when a price is unknown or negative, so no monetary claim is
+    made. ``NEVER`` when the monthly net benefit is not positive.
     """
-    if None in (build_cost, monthly_benefit, monthly_ongoing) or build_cost < 0:
+    prices = (build_cost, monthly_benefit, monthly_ongoing)
+    if None in prices or min(prices) < 0:
         return None
-    net = Fraction(monthly_benefit) - Fraction(monthly_ongoing)
-    return Fraction(build_cost) / net if net > 0 else NEVER
+    net = _exact(monthly_benefit) - _exact(monthly_ongoing)
+    return _exact(build_cost) / net if net > 0 else NEVER
 
 
 def cost_per_success(spend, successes) -> Fraction | None:
@@ -737,6 +756,11 @@ def test_empty_verifier_denominators_are_unavailable_not_perfect():
         "correctAcceptance": None,
     }
     assert verifier_rates(ta=5, fa=0, tr=0, fr=0)["escape"] is None
+
+
+def test_negative_verifier_counts_are_errors():
+    with pytest.raises(ValueError, match="negative"):
+        verifier_rates(ta=5, fa=-1, tr=0, fr=0)
 ```
 
 - [ ] **Step 2: Run the test to verify it fails**
@@ -793,6 +817,8 @@ def verifier_rates(*, ta: int, fa: int, tr: int, fr: int) -> dict:
     ``ta`` correct and accepted, ``fa`` incorrect and accepted,
     ``tr`` incorrect and rejected, ``fr`` correct and rejected.
     """
+    if min(ta, fa, tr, fr) < 0:
+        raise ValueError("counts cannot be negative")
     return {
         "precision": ratio(ta, ta + fa),
         "escape": ratio(fa, fa + tr),
@@ -803,7 +829,7 @@ def verifier_rates(*, ta: int, fa: int, tr: int, fr: int) -> dict:
 - [ ] **Step 4: Run the test to verify it passes**
 
 Run: `python -m pytest -q tests/test_worker_credit.py`
-Expected: PASS, `6 passed`
+Expected: PASS, `7 passed`
 
 - [ ] **Step 5: Commit**
 
@@ -881,6 +907,10 @@ def test_out_of_range_inputs_are_errors_not_bounds():
         lambda: min_n(0),
         lambda: min_n(1.0),
         lambda: min_n(0.02, events=-1),
+        lambda: required_run_success(149, 0.95, repeats=0),
+        lambda: confirmation_load(
+            groups=149, repeats=3, arms=5, local_arms=2, per_hour=0, per_day=60
+        ),
     ):
         with pytest.raises(ValueError):
             call()
@@ -988,6 +1018,8 @@ def min_successes(n: int, floor: float) -> int | None:
 
 def required_run_success(n: int, floor: float, *, repeats: int) -> float | None:
     """Per-run success an all-repeats-pass endpoint needs, for independent runs."""
+    if repeats <= 0:
+        raise ValueError("repeats must be positive")
     needed = min_successes(n, floor)
     return None if needed is None else (needed / n) ** (1 / repeats)
 
@@ -996,6 +1028,8 @@ def confirmation_load(
     *, groups: int, repeats: int, arms: int, local_arms: int, per_hour: int, per_day: int
 ) -> dict:
     """Observations to collect and the calendar floor the invocation caps impose."""
+    if min(groups, repeats, arms, local_arms) < 0 or min(per_hour, per_day) <= 0:
+        raise ValueError("counts must be non-negative and caps positive")
     local = groups * repeats * local_arms
     return {
         "armObservations": groups * repeats * arms,
@@ -1471,6 +1505,9 @@ def test_unreadable_input_is_invalid_without_a_traceback(capsys, tmp_path):
     broken.write_text("<testsuite>")
     code, out = run(capsys, FIXTURES, "--junit", broken)
     assert (code, out["reasons"]) == (1, ["unreadable_input:ParseError"])
+    endless = population(tmp_path, A=float("inf"))
+    code, out = run(capsys, FIXTURES, "--population", endless)
+    assert (code, out["verdict"]) == (1, "invalid")
 
 
 def test_output_never_contains_runner_payload(capsys, tmp_path):
@@ -1518,7 +1555,6 @@ import argparse
 import json
 import sys
 from pathlib import Path
-from xml.etree.ElementTree import ParseError
 
 from omlx.worker_eval.junit import arrivals_from_junit
 from omlx.worker_eval.recovery import POPULATION_FIELDS, ratio, screen_control
@@ -1634,7 +1670,8 @@ def main(argv=None) -> int:
     args = parser.parse_args(argv)
     try:
         report = run_screen(args.fixtures, args.junit, args.population)
-    except (OSError, ValueError, KeyError, TypeError, ParseError) as error:
+    except Exception as error:
+        # A traceback could print payload carried in an exception message.
         reason = f"unreadable_input:{type(error).__name__}"
         report = {"verdict": "invalid", "reasons": [reason]}
     print(json.dumps(report, indent=2))
@@ -2051,7 +2088,7 @@ git commit -m "test(worker): check the delegation fixtures against each other"
 - [ ] **Step 1: Check the whole package and its style**
 
 Run: `python -m pytest -q tests/test_worker_triage.py tests/test_worker_replay.py tests/test_worker_recovery.py tests/test_worker_credit.py tests/test_worker_bounds.py tests/test_worker_splits.py tests/test_worker_junit.py tests/test_worker_screen.py tests/test_worker_contract.py tests/test_worker_fixtures.py`
-Expected: PASS, `73 passed`
+Expected: PASS, `74 passed`
 
 Run: `python -m ruff check omlx/worker_triage.py omlx/worker_contract.py omlx/worker_eval tests/test_worker_triage.py tests/test_worker_replay.py tests/test_worker_recovery.py tests/test_worker_credit.py tests/test_worker_bounds.py tests/test_worker_splits.py tests/test_worker_junit.py tests/test_worker_screen.py tests/test_worker_contract.py tests/test_worker_fixtures.py`
 Expected: `All checks passed!`
@@ -2123,7 +2160,7 @@ git commit -m "docs(worker): record the offline value screen decision"
 
 WP1 is complete when all of the following hold:
 
-1. The 73 offline tests and the ruff check in Task 11 Step 1 pass on the committed tree.
+1. The 74 offline tests and the ruff check in Task 11 Step 1 pass on the committed tree.
 2. The ADR records a verdict from real runner outcomes. A verdict from synthetic controls alone does not close WP1.
 3. For `stop` or `inconclusive`, no later package starts. For `candidate`, the next action is a review that settles findings 2–7 above, then a WP2 plan in this format.
 
