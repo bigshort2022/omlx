@@ -13,6 +13,8 @@ from omlx.worker_eval.bounds import (
     wilson_lower,
 )
 
+SIZES = {"groups": 149, "repeats": 3, "arms": 5, "local_arms": 2}
+
 
 def test_zero_event_minimums_match_the_design():
     assert min_n(0.02) == 149
@@ -59,6 +61,7 @@ def test_correct_acceptance_needs_59_proposals_all_accepted():
 def test_out_of_range_inputs_are_errors_not_bounds():
     for call in (
         lambda: wilson_lower(11, 10),
+        lambda: wilson_lower(-1, 10),
         lambda: exact_upper(-1, 10),
         lambda: exact_lower(11, 10),
         lambda: exact_upper(5, 10, alpha=0),
@@ -66,22 +69,26 @@ def test_out_of_range_inputs_are_errors_not_bounds():
         lambda: min_n(0),
         lambda: min_n(1.0),
         lambda: min_n(0.02, events=-1),
+        lambda: min_n(0.02, alpha=1),
         lambda: required_run_success(149, 0.95, repeats=0),
-        lambda: confirmation_load(
-            groups=149, repeats=3, arms=5, local_arms=2, per_hour=0, per_day=60
-        ),
+        lambda: confirmation_load(**SIZES, per_hour=0, per_day=60),
+        lambda: confirmation_load(**SIZES, per_hour=12, per_day=0),
+        lambda: confirmation_load(**(SIZES | {"groups": -1}), per_hour=12, per_day=60),
     ):
         with pytest.raises(ValueError):
             call()
 
 
 def test_confirmation_load_under_the_personal_caps():
-    load = confirmation_load(
-        groups=149, repeats=3, arms=5, local_arms=2, per_hour=12, per_day=60
-    )
-    assert load == {
+    assert confirmation_load(**SIZES, per_hour=12, per_day=60) == {
         "armObservations": 2235,
         "maxLocalInvocations": 894,
         "minOperatorHours": 75,
         "minDays": 15,
     }
+
+
+def test_confirmation_load_rounds_up_and_honors_the_tighter_cap():
+    assert confirmation_load(**SIZES, per_hour=6, per_day=60)["minOperatorHours"] == 149
+    assert confirmation_load(**SIZES, per_hour=1, per_day=60)["minDays"] == 38
+    assert confirmation_load(**SIZES, per_hour=12, per_day=24)["minDays"] == 38

@@ -24,7 +24,7 @@ def wilson_lower(successes: int, n: int, z: float = Z_TWO_SIDED_95) -> float | N
     p = successes / n
     centre = p + z * z / (2 * n)
     spread = z * sqrt(p * (1 - p) / n + z * z / (4 * n * n))
-    return (centre - spread) / (1 + z * z / n)
+    return max(0.0, (centre - spread) / (1 + z * z / n))
 
 
 def _at_most(events: int, n: int, p: float) -> float:
@@ -72,9 +72,9 @@ def exact_lower(successes: int, n: int, alpha: float = 0.05) -> float | None:
 
 def min_n(ceiling: float, events: int = 0, alpha: float = 0.05) -> int:
     """Fewest independent groups whose exact upper bound is below ``ceiling``."""
-    if not 0 < ceiling < 1 or events < 0:
-        raise ValueError("ceiling must be inside 0..1 and events non-negative")
-    n = max(events + 1, ceil(log(alpha) / log(1 - ceiling)) - 1)
+    if not (0 < ceiling < 1 and 0 < alpha < 1) or events < 0:
+        raise ValueError("ceiling and alpha must be inside 0..1, events non-negative")
+    n = max(events + 1, ceil(log(alpha) / log1p(-ceiling)) - 1)
     while exact_upper(events, n, alpha) >= ceiling:
         n += 1
     return n
