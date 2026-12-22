@@ -25,7 +25,8 @@ def test_one_credit_per_arrival_over_all_answer_required_arrivals():
         + [arrival(resolution=True, contribution=True)]
         + [arrival(resolution=True)] * 2
         + [arrival(contribution=True)] * 2
-        + [arrival()] * 7
+        + [arrival(rulesResolved=True)] * 2
+        + [arrival()] * 5
     )
     assert len(arrivals) == 20
     assert credited_arrivals(arrivals) == {
@@ -42,12 +43,13 @@ def test_expected_refusals_are_outside_the_denominator():
     assert credited_arrivals(arrivals)["verifiedWork"] == 1
 
 
-def test_rules_or_ineligible_work_cannot_earn_model_credit():
+def test_rules_ineligible_or_refusal_arrivals_cannot_earn_model_credit():
     for flags in (
         {"eligible": False, "resolution": True},
         {"rulesResolved": True, "contribution": True},
+        {"answerRequired": False, "resolution": True},
     ):
-        with pytest.raises(ValueError, match="without a model completion"):
+        with pytest.raises(ValueError, match="cannot earn model credit"):
             credited_arrivals([arrival(**flags)])
 
 

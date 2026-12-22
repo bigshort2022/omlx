@@ -13,14 +13,16 @@ def credited_arrivals(arrivals: Iterable[Mapping]) -> dict:
 
     One credit per arrival; a resolution takes precedence over a
     contribution. Ineligible arrivals stay in the denominator. Expected
-    refusals are outside it. Work that never reached the model cannot
-    carry model credit.
+    refusals are outside it. Work that never reached the model, and an
+    expected refusal, cannot carry model credit. The caller lists each
+    arrival once.
     """
     required = resolutions = contributions = 0
     for item in arrivals:
         claimed = item["resolution"] or item["contribution"]
-        if claimed and (not item["eligible"] or item["rulesResolved"]):
-            raise ValueError("credit claimed without a model completion")
+        reached_model = item["eligible"] and not item["rulesResolved"]
+        if claimed and not (reached_model and item["answerRequired"]):
+            raise ValueError("this arrival cannot earn model credit")
         if not item["answerRequired"]:
             continue
         required += 1
