@@ -23,8 +23,14 @@ def test_zero_event_minimums_match_the_design():
 
 def test_exact_upper_matches_the_closed_form_and_its_edges():
     assert exact_upper(0, 149) == pytest.approx(1 - 0.05 ** (1 / 149), abs=1e-12)
+    assert exact_upper(148, 149) == pytest.approx(0.95 ** (1 / 149), abs=1e-9)
     assert exact_upper(149, 149) == 1.0
     assert exact_upper(0, 0) is None
+
+
+def test_many_events_in_a_large_sample_do_not_underflow_to_a_pass():
+    assert exact_upper(2000, 4000) > 0.5
+    assert exact_lower(1, 299) < 0.001
 
 
 def test_each_observed_harm_raises_the_required_sample():
@@ -40,6 +46,8 @@ def test_wilson_lower_matches_the_design_example():
 
 def test_confirmation_tolerates_two_failed_tasks_in_149():
     assert min_successes(149, 0.95) == 147
+    assert min_successes(10, 0.95) is None
+    assert min_successes(0, 0.95) is None
     assert wilson_lower(146, 149) < 0.95 <= wilson_lower(147, 149)
     assert required_run_success(149, 0.95, repeats=3) == pytest.approx(0.9955, abs=1e-4)
 
@@ -53,6 +61,8 @@ def test_out_of_range_inputs_are_errors_not_bounds():
         lambda: wilson_lower(11, 10),
         lambda: exact_upper(-1, 10),
         lambda: exact_lower(11, 10),
+        lambda: exact_upper(5, 10, alpha=0),
+        lambda: exact_upper(5, 10, alpha=1),
         lambda: min_n(0),
         lambda: min_n(1.0),
         lambda: min_n(0.02, events=-1),

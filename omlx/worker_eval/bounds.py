@@ -6,7 +6,7 @@ Every count is of independent groups, never of repeats or variants.
 
 from __future__ import annotations
 
-from math import ceil, log, sqrt
+from math import ceil, exp, lgamma, log, log1p, sqrt
 
 Z_TWO_SIDED_95 = 1.959963984540054
 
@@ -28,13 +28,19 @@ def wilson_lower(successes: int, n: int, z: float = Z_TWO_SIDED_95) -> float | N
 
 
 def _at_most(events: int, n: int, p: float) -> float:
-    """P(X <= events) for X ~ Binomial(n, p), with 0 < p < 1."""
-    term = (1 - p) ** n
-    total = term
-    for i in range(events):
-        term *= (n - i) / (i + 1) * p / (1 - p)
-        total += term
-    return total
+    """P(X <= events) for X ~ Binomial(n, p), with 0 < p < 1.
+
+    Terms are summed in log space. A running product starting from
+    (1 - p) ** n underflows to zero for large n, which reads as a bound
+    that is far too favorable.
+    """
+    log_p, log_q = log(p), log1p(-p)
+    logs = [
+        lgamma(n + 1) - lgamma(i + 1) - lgamma(n - i + 1) + i * log_p + (n - i) * log_q
+        for i in range(events + 1)
+    ]
+    peak = max(logs)
+    return min(1.0, exp(peak) * sum(exp(value - peak) for value in logs))
 
 
 def exact_upper(events: int, n: int, alpha: float = 0.05) -> float | None:
@@ -42,11 +48,15 @@ def exact_upper(events: int, n: int, alpha: float = 0.05) -> float | None:
     if n <= 0:
         return None
     _check(events, n)
+    if not 0 < alpha < 1:
+        raise ValueError("alpha must be inside 0..1")
     if events == n:
         return 1.0
     low, high = 0.0, 1.0
     for _ in range(60):
         mid = (low + high) / 2
+        if not 0.0 < mid < 1.0:
+            break
         if _at_most(events, n, mid) > alpha:
             low = mid
         else:
@@ -72,6 +82,8 @@ def min_n(ceiling: float, events: int = 0, alpha: float = 0.05) -> int:
 
 def min_successes(n: int, floor: float) -> int | None:
     """Fewest successes of ``n`` whose Wilson lower bound reaches ``floor``."""
+    if n <= 0:
+        return None
     for successes in range(n + 1):
         if wilson_lower(successes, n) >= floor:
             return successes
@@ -93,9 +105,10 @@ def confirmation_load(
     if min(groups, repeats, arms, local_arms) < 0 or min(per_hour, per_day) <= 0:
         raise ValueError("counts must be non-negative and caps positive")
     local = groups * repeats * local_arms
+    daily = min(per_day, 24 * per_hour)
     return {
         "armObservations": groups * repeats * arms,
         "maxLocalInvocations": local,
-        "minOperatorHours": ceil(local / per_hour),
-        "minDays": ceil(local / per_day),
+        "minOperatorHours": -(-local // per_hour),
+        "minDays": -(-local // daily),
     }
