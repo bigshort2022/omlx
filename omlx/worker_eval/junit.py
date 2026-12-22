@@ -12,33 +12,48 @@ _ROLLUP = re.compile(r"contains \d+ failed subtests?")
 
 
 def arrivals_from_junit(xml_text: str) -> list[dict]:
-    """Return one arrival per failed test, with that test's events.
+    """Return one arrival per failed test of each suite, with its events.
 
-    Cases that share a class name and a name are one test: pytest writes a
-    failure and a teardown error as two sibling cases. The diagnostic is
-    the exception type the runner reports. pytest's roll-up child for
-    failed subtests repeats the others, so it does not vote beside them.
-    Nothing is read from the failure body.
+    Within a suite, cases that share a class name and a name are one test:
+    pytest writes a failure and a teardown error as two sibling cases. The
+    same test in another suite is another run, so another arrival. Only a
+    case directly inside a suite is a test. The diagnostic is the exception
+    type the runner reports. pytest's roll-up child for failed subtests
+    repeats the others, so it does not vote beside them. Nothing is read
+    from the failure body.
     """
     if "<!DOCTYPE" in xml_text or "<!ENTITY" in xml_text:
         raise ValueError("document type declarations are not accepted")
     root = ElementTree.fromstring(xml_text)
     if root.tag not in ("testsuite", "testsuites"):
         raise ValueError("not a JUnit report")
-    by_test: dict[str, list] = {}
-    for case in root.iter("testcase"):
-        name = case.get("name")
-        if not name:
-            raise ValueError("a test case has no name")
-        test = f"{case.get('classname', '')}::{name}"
-        found = [node for node in case if node.tag in ("failure", "error")]
-        voting = [
-            node for node in found if not _ROLLUP.fullmatch(node.get("message") or "")
-        ]
-        for node in voting or found:
-            event = (test, "failed", _diagnostic(node))
-            by_test.setdefault(test, []).append(event)
-    return [{"test": test, "events": events} for test, events in by_test.items()]
+    arrivals = []
+    for suite in _suites(root):
+        by_test: dict[str, list] = {}
+        for case in suite.iterfind("testcase"):
+            name = case.get("name")
+            if not name:
+                raise ValueError("a test case has no name")
+            test = f"{case.get('classname', '')}::{name}"
+            found = [node for node in case if node.tag in ("failure", "error")]
+            voting = [
+                node
+                for node in found
+                if not _ROLLUP.fullmatch(node.get("message") or "")
+            ]
+            for node in voting or found:
+                event = (test, "failed", _diagnostic(node))
+                by_test.setdefault(test, []).append(event)
+        arrivals += [{"test": test, "events": events} for test, events in by_test.items()]
+    return arrivals
+
+
+def _suites(node):
+    """Every suite of the report, however deeply one sits inside another."""
+    if node.tag == "testsuite":
+        yield node
+    for child in node.iterfind("testsuite"):
+        yield from _suites(child)
 
 
 def _diagnostic(node) -> str:

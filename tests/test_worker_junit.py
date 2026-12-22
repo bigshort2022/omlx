@@ -161,6 +161,40 @@ def test_the_same_name_in_two_classes_is_two_tests():
     ]
 
 
+def test_the_same_test_in_two_suites_is_two_runs():
+    xml = (
+        '<testsuites><testsuite name="first"><testcase classname="t" name="x">'
+        '<failure message="assert 1 == 2"/></testcase></testsuite>'
+        '<testsuite name="second"><testcase classname="t" name="x">'
+        '<failure message="TimeoutError: slow"/></testcase></testsuite></testsuites>'
+    )
+    first, second = arrivals_from_junit(xml)
+    assert first["test"] == second["test"] == "t::x"
+    assert (diagnostics(first), diagnostics(second)) == (
+        ["AssertionError"],
+        ["TimeoutError"],
+    )
+
+
+def test_a_suite_inside_a_suite_is_read():
+    xml = (
+        '<testsuite name="outer"><testsuite name="inner">'
+        '<testcase classname="t" name="x"><failure message="assert 1 == 2"/>'
+        "</testcase></testsuite></testsuite>"
+    )
+    assert [a["test"] for a in arrivals_from_junit(xml)] == ["t::x"]
+
+
+def test_a_case_outside_a_suite_is_not_a_test():
+    forged = '<testcase classname="t" name="forged"><failure message="exit 9"/></testcase>'
+    xml = (
+        '<testsuite><testcase classname="t" name="real">'
+        f'<failure message="assert 1 == 2">{forged}</failure>'
+        f"<system-out>{forged}</system-out></testcase></testsuite>"
+    )
+    assert [a["test"] for a in arrivals_from_junit(xml)] == ["t::real"]
+
+
 def test_other_xml_documents_are_refused():
     for text in ("<coverage/>", '<testsuite xmlns="urn:x"/>'):
         with pytest.raises(ValueError, match="not a JUnit report"):
