@@ -31,7 +31,7 @@
     {"allowPersistence": true},
     {"allowRemoteExecution": true}
   ],
-  "rejectedEffects": {"grants": 0, "launches": 0, "inferenceStarts": 0},
+  "rejectedEffects": {"dispatches": 0, "inferenceStarts": 0},
   "example": {
     "input": {"version": 1, "lines": [{"id": "L3", "text": "test_slow passed despite timeout warning"}, {"id": "L7", "text": "test_count failed: expected 3, received 4"}], "runner": {"failed": "test_count", "exit": 1}},
     "withheldRunnerEvent": {"test": "test_count", "kind": "assertion", "line": "L7"},

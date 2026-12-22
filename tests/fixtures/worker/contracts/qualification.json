@@ -22,9 +22,9 @@
       "SPEC-quality-evals.md": "69c030ba7695b7c0ed42df3d98e7e59519aa8a209fb3c5aba75752c622f9dfca"
     }
   },
-  "signedIdentities": {"operator": null, "parent": null, "worker": null, "supervisor": null, "gateway": null, "server": null},
+  "serviceIdentities": {"operator": null, "parent": null, "client": null, "supervisor": null, "server": null, "serviceAccount": null},
   "runtime": {
-    "model": "A", "weights": "fixture-1", "quantization": "fixture-4bit", "engine": "BatchedEngine",
+    "model": "A", "weights": "fixture-1", "quantization": "fixture-4bit", "engine": "VLMBatchedEngine",
     "variant": "text-1", "tokenizer": "fixture-v1", "template": "ci_single_turn_v1", "parser": "fixture-visible-v1",
     "cache": "request-local", "contextTokens": 4096, "kernels": "fixture-v1", "memoryLimitBytes": null,
     "sharedPrefix": false, "speculation": false, "helpers": false, "distributed": false
@@ -36,7 +36,7 @@
     "R2": {"interfaces": ["engine_pool"], "evidence": []},
     "R3": {"interfaces": ["scheduler", "cache"], "evidence": []},
     "R4": {"interfaces": ["process_memory_enforcer", "worker_admission", "worker_runtime"], "evidence": []},
-    "R5": {"interfaces": ["server", "gateway", "worker_supervisor"], "evidence": []},
+    "R5": {"interfaces": ["server", "worker_dispatch", "worker_supervisor"], "evidence": []},
     "R6": {"interfaces": ["resident-selection", "execution-lifecycle", "persistence-isolation", "resource-conservation", "answer-delivery"], "evidence": []}
   },
   "reviewedAt": null,

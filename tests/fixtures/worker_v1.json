@@ -18,10 +18,10 @@
     "verificationReserve": 2000,
     "deliveryReserve": 1000,
     "finalDeadline": 30000,
-    "grantScope": {
+    "dispatchScope": {
       "job": "job-1", "item": "item-1", "invocation": "inv-1", "epoch": "epoch-1",
       "operation": "op-1", "model": "A", "variant": "text-1", "maxTokens": 256,
-      "startBefore": 27000, "maxUses": 1
+      "startBefore": 27000
     },
     "rawRequest": "{\"model\":\"A\",\"text\":\"Select a category.\",\"max_tokens\":256}",
     "promptTokens": 12,
