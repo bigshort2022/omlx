@@ -59,9 +59,10 @@ def _is_cap(value) -> bool:
 
 
 def live_trial_blockers(policy: Mapping, *, now: datetime | None = None) -> list[str]:
-    """Reasons a trial policy cannot fund live work. Empty means it can.
+    """Reasons a trial policy cannot fund live work.
 
-    Only the literal ``True`` authorizes. The expiry must be a future
+    An empty list means no blocker was found; it authorizes nothing by
+    itself. Only the literal ``True`` authorizes. The expiry must be a future
     instant with a time zone. A zero limit is a real cap; anything that is
     not a finite, non-negative number is unknown, and unknown is never
     treated as unlimited.

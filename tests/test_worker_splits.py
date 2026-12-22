@@ -59,8 +59,9 @@ def test_a_group_in_two_splits_is_leakage():
 
 
 def test_an_undeclared_split_is_rejected():
-    with pytest.raises(ValueError, match="undeclared split"):
+    with pytest.raises(ValueError, match="undeclared split") as error:
         independent_groups([{"group": "a", "split": "tuning"}], SPLITS)
+    assert "tuning" not in str(error.value)
 
 
 def test_the_synthetic_policy_cannot_fund_live_work():
@@ -86,6 +87,15 @@ def test_an_expiry_must_be_a_future_instant_with_a_zone():
         assert live_trial_blockers(policy, now=NOW) == ["no_expiry"], value
     past = FUNDED | {"expiresAt": "2001-01-01T00:00:00Z"}
     assert live_trial_blockers(past, now=NOW) == ["expired"]
+    at_now = FUNDED | {"expiresAt": "2026-12-21T00:00:00Z"}
+    assert live_trial_blockers(at_now, now=NOW) == ["expired"]
+
+
+def test_without_a_given_time_the_current_time_decides():
+    assert live_trial_blockers(FUNDED | {"expiresAt": "2001-01-01T00:00:00Z"}) == [
+        "expired"
+    ]
+    assert live_trial_blockers(FUNDED | {"expiresAt": "9999-01-01T00:00:00Z"}) == []
 
 
 def test_a_limit_must_be_a_finite_non_negative_number():
