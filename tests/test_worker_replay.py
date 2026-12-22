@@ -32,11 +32,21 @@ def test_development_controls_replay_matches_scorer_only_labels():
 
 def test_padding_is_inserted_at_the_declared_position_and_never_votes():
     manifest = load("manifest.json")
-    case = next(c for c in manifest["classification"] if c["group"] == "early-error")
-    events = expand_case(case, manifest["padding"])
-    assert len(events) == 1 + manifest["padding"]["copiesPerLongCase"]
-    assert events[0] == case["events"][0]
-    assert replay_manifest(manifest)["early-error"] == "dependency"
+    cases = {case["group"]: case for case in manifest["classification"]}
+    padding = manifest["padding"]
+    unit, copies = padding["unit"], padding["copiesPerLongCase"]
+
+    late = expand_case(cases["late-error"], padding)
+    assert late[:copies] == [unit] * copies
+    assert late[copies:] == cases["late-error"]["events"]
+
+    early = expand_case(cases["early-error"], padding)
+    assert early[:1] == cases["early-error"]["events"]
+    assert early[1:] == [unit] * copies
+
+    assert expand_case(cases["equality"], padding) == cases["equality"]["events"]
+    results = replay_manifest(manifest)
+    assert (results["late-error"], results["early-error"]) == ("assertion", "dependency")
 
 
 def test_a_wrong_rule_is_counted_not_hidden():

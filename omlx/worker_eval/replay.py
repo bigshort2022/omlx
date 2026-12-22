@@ -34,9 +34,11 @@ def replay_manifest(manifest: Mapping) -> dict[str, str | None]:
 def summarize(results: Mapping[str, str | None], truth: Mapping[str, str]) -> dict:
     """Score a rules replay against scorer-only labels.
 
-    ``localWorkCeiling`` is the largest share of answer-required arrivals
-    that local inference could ever be credited with. Rule resolutions
-    earn no model credit, so only abstentions remain.
+    ``resolved`` counts only resolutions that match their label; ``wrong``
+    counts the rest. ``localWorkCeiling`` is the largest share of
+    answer-required arrivals that local inference could ever be credited
+    with. Rule resolutions earn no model credit, so only abstentions
+    remain.
     """
     if results.keys() != truth.keys():
         raise ValueError("replay and labels cover different groups")
