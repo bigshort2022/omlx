@@ -414,6 +414,15 @@ SCREEN = json.loads(
 )
 FLOORS = SCREEN["thresholdsPercent"]
 ENOUGH_WORK = {"verifiedWork": Fraction(1, 4)}
+POPULATION = {
+    "A": 90_000,
+    "E": 80_000,
+    "maxAvoidable": 10_000,
+    "minOverhead": 2_000,
+    "answerRequired": 20,
+    "maxCredited": 5,
+}
+EVERY_FLOOR = ["total", "incremental", "verifiedWork"]
 
 
 def test_rules_can_explain_most_of_a_large_total_reduction():
@@ -428,9 +437,11 @@ def test_rules_can_explain_most_of_a_large_total_reduction():
 
 
 def test_every_synthetic_control_reproduces_its_recorded_decision():
+    assert len(SCREEN["controls"]) == 4
     for control in SCREEN["controls"]:
         assert screen_control(control, FLOORS) == {
             "optimisticB": control["expectedOptimisticB"],
+            "impossible": [],
             "misses": control["misses"],
             "unavailable": [],
         }, control["id"]
@@ -456,12 +467,38 @@ def test_zero_or_missing_baselines_are_unavailable_not_savings():
     assert unavailable(shares, FLOORS) == ["incremental"]
     assert misses(shares, FLOORS) == []
     assert recovery(None, 70, 68)["total"] is None
+    assert unavailable(recovery(100, 70, 60), FLOORS) == ["verifiedWork"]
+
+
+def test_impossible_inputs_block_every_floor():
+    assert screen_control(POPULATION | {"maxAvoidable": 100_000}, FLOORS) == {
+        "optimisticB": -18_000,
+        "impossible": ["maxAvoidable"],
+        "misses": [],
+        "unavailable": EVERY_FLOOR,
+    }
+    for change in ({"minOverhead": -1}, {"maxCredited": 500}):
+        outcome = screen_control(POPULATION | change, FLOORS)
+        assert outcome["impossible"] == list(change)
+        assert outcome["unavailable"] == EVERY_FLOOR
+
+
+def test_unknown_inputs_are_unavailable_not_errors():
+    assert screen_control(POPULATION | {"E": None}, FLOORS) == {
+        "optimisticB": None,
+        "impossible": [],
+        "misses": [],
+        "unavailable": ["total", "incremental"],
+    }
 
 
 def test_payback_needs_prices_and_a_positive_net_benefit():
     assert break_even_months(1000, 300, 50) == 4
+    assert break_even_months(1000, 12.5, 2.5) == 100
     assert break_even_months(1000, 150, 200) is NEVER
+    assert break_even_months(1000, 50, 50) is NEVER
     assert break_even_months(1000, None, 50) is None
+    assert break_even_months(-1, 300, 50) is None
 
 
 def test_a_cheaper_first_pass_loses_after_redo():
@@ -471,6 +508,7 @@ def test_a_cheaper_first_pass_loses_after_redo():
     assert delegated > baseline
     assert cost_per_success(19, 0) is None
     assert cost_per_success(None, 9) is None
+    assert cost_per_success(18.5, 9) == Fraction(37, 18)
 ```
 
 - [ ] **Step 2: Run the test to verify it fails**
@@ -493,29 +531,53 @@ from collections.abc import Mapping
 from fractions import Fraction
 
 NEVER = "never"
+POPULATION_FIELDS = (
+    "A",
+    "E",
+    "maxAvoidable",
+    "minOverhead",
+    "answerRequired",
+    "maxCredited",
+)
 
 
 def ratio(numerator, denominator) -> Fraction | None:
     """Exact ratio, or ``None`` when the denominator cannot support one."""
     if numerator is None or denominator is None or denominator <= 0:
         return None
-    return Fraction(numerator, denominator)
+    return Fraction(numerator) / Fraction(denominator)
 
 
 def recovery(a, e, b) -> dict[str, Fraction | None]:
     """Total (1 - B/A), rules (1 - E/A) and incremental (1 - B/E) recovery."""
 
     def saved(base, used):
-        if base is None or used is None or base <= 0:
-            return None
-        return Fraction(base - used, base)
+        return None if base is None or used is None else ratio(base - used, base)
 
     return {"total": saved(a, b), "rules": saved(a, e), "incremental": saved(e, b)}
 
 
 def optimistic_b(e, max_avoidable, min_overhead):
     """Best case for B: E less all avoidable work plus the least new overhead."""
+    if None in (e, max_avoidable, min_overhead):
+        return None
     return e - max_avoidable + min_overhead
+
+
+def impossible(population: Mapping) -> list[str]:
+    """Known inputs that cannot be true, in field order.
+
+    No quantity is negative. Avoidable work cannot exceed E, and credited
+    arrivals cannot exceed answer-required arrivals.
+    """
+    known = {name: population.get(name) for name in POPULATION_FIELDS}
+    limits = {"maxAvoidable": known["E"], "maxCredited": known["answerRequired"]}
+    return [
+        name
+        for name, value in known.items()
+        if value is not None
+        and (value < 0 or (limits.get(name) is not None and value > limits[name]))
+    ]
 
 
 def misses(shares: Mapping, floors_percent: Mapping[str, int]) -> list[str]:
@@ -533,27 +595,39 @@ def unavailable(shares: Mapping, floors_percent: Mapping[str, int]) -> list[str]
 
 
 def screen_control(control: Mapping, floors_percent: Mapping[str, int]) -> dict:
-    """Apply the floors to the most favorable outcome a population allows."""
-    b = optimistic_b(control["E"], control["maxAvoidable"], control["minOverhead"])
-    shares = recovery(control["A"], control["E"], b)
-    shares["verifiedWork"] = ratio(control["maxCredited"], control["answerRequired"])
+    """Apply the floors to the most favorable outcome a population allows.
+
+    Impossible inputs are not scored: every floor becomes unavailable.
+    """
+    wrong = impossible(control)
+    b = optimistic_b(
+        control.get("E"), control.get("maxAvoidable"), control.get("minOverhead")
+    )
+    shares: dict = {}
+    if not wrong:
+        shares = recovery(control.get("A"), control.get("E"), b)
+        shares["verifiedWork"] = ratio(
+            control.get("maxCredited"), control.get("answerRequired")
+        )
     return {
         "optimisticB": b,
+        "impossible": wrong,
         "misses": misses(shares, floors_percent),
         "unavailable": unavailable(shares, floors_percent),
     }
 
 
 def break_even_months(build_cost, monthly_benefit, monthly_ongoing):
-    """Months to repay the build cost.
+    """Months to repay the build cost, as an exact fraction.
 
-    ``None`` when a price is unknown, so no monetary claim is made.
-    ``NEVER`` when the monthly net benefit is not positive.
+    ``None`` when a price is unknown or the build cost is negative, so no
+    monetary claim is made. ``NEVER`` when the monthly net benefit is not
+    positive.
     """
-    if None in (build_cost, monthly_benefit, monthly_ongoing):
+    if None in (build_cost, monthly_benefit, monthly_ongoing) or build_cost < 0:
         return None
-    net = monthly_benefit - monthly_ongoing
-    return Fraction(build_cost, net) if net > 0 else NEVER
+    net = Fraction(monthly_benefit) - Fraction(monthly_ongoing)
+    return Fraction(build_cost) / net if net > 0 else NEVER
 
 
 def cost_per_success(spend, successes) -> Fraction | None:
@@ -564,7 +638,7 @@ def cost_per_success(spend, successes) -> Fraction | None:
 - [ ] **Step 4: Run the test to verify it passes**
 
 Run: `python -m pytest -q tests/test_worker_recovery.py`
-Expected: PASS, `7 passed`
+Expected: PASS, `9 passed`
 
 - [ ] **Step 5: Commit**
 
@@ -792,6 +866,19 @@ def test_correct_acceptance_needs_59_proposals_all_accepted():
     assert exact_lower(59, 59) >= 0.95 > exact_lower(58, 58)
 
 
+def test_out_of_range_inputs_are_errors_not_bounds():
+    for call in (
+        lambda: wilson_lower(11, 10),
+        lambda: exact_upper(-1, 10),
+        lambda: exact_lower(11, 10),
+        lambda: min_n(0),
+        lambda: min_n(1.0),
+        lambda: min_n(0.02, events=-1),
+    ):
+        with pytest.raises(ValueError):
+            call()
+
+
 def test_confirmation_load_under_the_personal_caps():
     load = confirmation_load(
         groups=149, repeats=3, arms=5, local_arms=2, per_hour=12, per_day=60
@@ -820,15 +907,21 @@ Every count is of independent groups, never of repeats or variants.
 
 from __future__ import annotations
 
-from math import ceil, sqrt
+from math import ceil, log, sqrt
 
 Z_TWO_SIDED_95 = 1.959963984540054
+
+
+def _check(count: int, n: int) -> None:
+    if not 0 <= count <= n:
+        raise ValueError("count outside 0..n")
 
 
 def wilson_lower(successes: int, n: int, z: float = Z_TWO_SIDED_95) -> float | None:
     """Lower end of the two-sided 95% Wilson interval."""
     if n <= 0:
         return None
+    _check(successes, n)
     p = successes / n
     centre = p + z * z / (2 * n)
     spread = z * sqrt(p * (1 - p) / n + z * z / (4 * n * n))
@@ -849,7 +942,8 @@ def exact_upper(events: int, n: int, alpha: float = 0.05) -> float | None:
     """One-sided exact (Clopper-Pearson) upper bound on an event rate."""
     if n <= 0:
         return None
-    if events >= n:
+    _check(events, n)
+    if events == n:
         return 1.0
     low, high = 0.0, 1.0
     for _ in range(60):
@@ -869,7 +963,9 @@ def exact_lower(successes: int, n: int, alpha: float = 0.05) -> float | None:
 
 def min_n(ceiling: float, events: int = 0, alpha: float = 0.05) -> int:
     """Fewest independent groups whose exact upper bound is below ``ceiling``."""
-    n = events + 1
+    if not 0 < ceiling < 1 or events < 0:
+        raise ValueError("ceiling must be inside 0..1 and events non-negative")
+    n = max(events + 1, ceil(log(alpha) / log(1 - ceiling)) - 1)
     while exact_upper(events, n, alpha) >= ceiling:
         n += 1
     return n
@@ -905,7 +1001,7 @@ def confirmation_load(
 - [ ] **Step 4: Run the test to verify it passes**
 
 Run: `python -m pytest -q tests/test_worker_bounds.py`
-Expected: PASS, `7 passed`
+Expected: PASS, `8 passed`
 
 - [ ] **Step 5: Commit**
 
@@ -1206,7 +1302,7 @@ git commit -m "feat(worker): read runner outcomes from JUnit output"
 
 | Verdict | Meaning | Exit |
 | --- | --- | --- |
-| `invalid` | The synthetic controls no longer reproduce. Trust nothing else in the output | 1 |
+| `invalid` | The synthetic controls no longer reproduce, or an input could not be read. Trust nothing else in the output | 1 |
 | `stop` | Rules leave too little, or a measured population misses a floor. Keep rules or the parent | 0 |
 | `inconclusive` | Evidence is missing. This is the result on synthetic data alone | 0 |
 | `candidate` | A measured, non-synthetic population clears every floor in its most favorable case. This permits a WP2 review, never execution | 0 |
@@ -1335,13 +1431,39 @@ def test_a_measured_population_at_the_floors_is_a_candidate(capsys, tmp_path):
 def test_missing_or_zero_population_numbers_are_inconclusive(capsys, tmp_path):
     _, out = run(capsys, FIXTURES, "--population", population(tmp_path, E=None))
     assert (out["verdict"], out["reasons"]) == ("inconclusive", ["unavailable:E"])
-    _, out = run(capsys, FIXTURES, "--population", population(tmp_path, answerRequired=0))
+    empty = population(tmp_path, answerRequired=0, maxCredited=0)
+    _, out = run(capsys, FIXTURES, "--population", empty)
     assert (out["verdict"], out["reasons"]) == ("inconclusive", ["unavailable:verifiedWork"])
 
 
 def test_a_synthetic_population_cannot_decide(capsys, tmp_path):
     _, out = run(capsys, FIXTURES, "--population", population(tmp_path, source="synthetic"))
     assert (out["verdict"], out["reasons"]) == ("inconclusive", ["synthetic_population"])
+
+
+def test_impossible_population_numbers_cannot_decide(capsys, tmp_path):
+    _, out = run(capsys, FIXTURES, "--population", population(tmp_path, maxAvoidable=100_000))
+    assert (out["verdict"], out["reasons"]) == ("inconclusive", ["impossible:maxAvoidable"])
+
+
+def test_credited_work_cannot_exceed_what_rules_leave(capsys, tmp_path):
+    cases = [("known", KNOWN), ("a", ODD), ("b", ODD), ("c", ODD)]
+    argv = (FIXTURES, "--junit", junit(tmp_path, cases), "--population")
+    _, out = run(capsys, *argv, population(tmp_path, maxCredited=16))
+    assert out["reasons"] == ["impossible:maxCredited_above_ceiling"]
+    assert out["verdict"] == "inconclusive"
+    _, out = run(capsys, *argv, population(tmp_path, maxCredited=15))
+    assert (out["verdict"], out["reasons"]) == ("candidate", [])
+
+
+def test_unreadable_input_is_invalid_without_a_traceback(capsys, tmp_path):
+    code, out = run(capsys, FIXTURES, "--junit", tmp_path / "missing.xml")
+    assert code == 1
+    assert out == {"verdict": "invalid", "reasons": ["unreadable_input:FileNotFoundError"]}
+    broken = tmp_path / "broken.xml"
+    broken.write_text("<testsuite>")
+    code, out = run(capsys, FIXTURES, "--junit", broken)
+    assert (code, out["reasons"]) == (1, ["unreadable_input:ParseError"])
 
 
 def test_output_never_contains_runner_payload(capsys, tmp_path):
@@ -1389,21 +1511,13 @@ import argparse
 import json
 import sys
 from pathlib import Path
+from xml.etree.ElementTree import ParseError
 
 from omlx.worker_eval.junit import arrivals_from_junit
-from omlx.worker_eval.recovery import ratio, screen_control
+from omlx.worker_eval.recovery import POPULATION_FIELDS, ratio, screen_control
 from omlx.worker_eval.replay import replay_manifest, summarize
 from omlx.worker_eval.splits import live_trial_blockers
 from omlx.worker_triage import classify_by_rules
-
-POPULATION_FIELDS = (
-    "A",
-    "E",
-    "maxAvoidable",
-    "minOverhead",
-    "answerRequired",
-    "maxCredited",
-)
 
 
 def _load(path: Path):
@@ -1436,13 +1550,21 @@ def _observe(junit_paths, rules) -> dict:
     }
 
 
-def _decide_population(population, floors) -> tuple[str, list[str]]:
+def _decide_population(population, floors, observed) -> tuple[str, list[str]]:
     if population.get("source") in (None, "synthetic"):
         return "inconclusive", ["synthetic_population"]
     missing = [name for name in POPULATION_FIELDS if population.get(name) is None]
     if missing:
         return "inconclusive", [f"unavailable:{name}" for name in missing]
     outcome = screen_control(population, floors)
+    wrong = outcome["impossible"]
+    if observed and (
+        population["maxCredited"] * observed["arrivals"]
+        > observed["abstained"] * population["answerRequired"]
+    ):
+        wrong = [*wrong, "maxCredited_above_ceiling"]
+    if wrong:
+        return "inconclusive", [f"impossible:{name}" for name in wrong]
     if outcome["unavailable"]:
         return "inconclusive", [f"unavailable:{name}" for name in outcome["unavailable"]]
     if outcome["misses"]:
@@ -1461,6 +1583,7 @@ def run_screen(fixtures: Path, junit_paths=(), population_path=None) -> dict:
     for control in economics["controls"]:
         expected = {
             "optimisticB": control["expectedOptimisticB"],
+            "impossible": [],
             "misses": control["misses"],
             "unavailable": [],
         }
@@ -1477,7 +1600,7 @@ def run_screen(fixtures: Path, junit_paths=(), population_path=None) -> dict:
     elif too_little:
         verdict, reasons = "stop", ["rules_leave_too_little"]
     elif population_path is not None:
-        verdict, reasons = _decide_population(_load(population_path), floors)
+        verdict, reasons = _decide_population(_load(population_path), floors, observed)
     elif observed is None:
         verdict, reasons = "inconclusive", ["no_observed_population"]
     elif not observed["arrivals"]:
@@ -1502,7 +1625,11 @@ def main(argv=None) -> int:
     parser.add_argument("--junit", type=Path, action="append", default=[])
     parser.add_argument("--population", type=Path)
     args = parser.parse_args(argv)
-    report = run_screen(args.fixtures, args.junit, args.population)
+    try:
+        report = run_screen(args.fixtures, args.junit, args.population)
+    except (OSError, ValueError, KeyError, TypeError, ParseError) as error:
+        reason = f"unreadable_input:{type(error).__name__}"
+        report = {"verdict": "invalid", "reasons": [reason]}
     print(json.dumps(report, indent=2))
     return 1 if report["verdict"] == "invalid" else 0
 
@@ -1514,7 +1641,7 @@ if __name__ == "__main__":
 - [ ] **Step 4: Run the test to verify it passes**
 
 Run: `python -m pytest -q tests/test_worker_screen.py`
-Expected: PASS, `11 passed`
+Expected: PASS, `14 passed`
 
 - [ ] **Step 5: Run the command on the synthetic controls**
 
@@ -1587,6 +1714,11 @@ def test_a_boolean_is_not_an_attempt_count():
     assert violations(APPROVED | {"maxAttempts": True}) == ["relaxed:maxAttempts"]
 
 
+def test_a_policy_must_be_the_name_of_an_installed_binding():
+    candidate = APPROVED | {"inputPolicy": [APPROVED["inputPolicy"]]}
+    assert violations(candidate) == ["unbound_policy:inputPolicy", "changed:inputPolicy"]
+
+
 def test_a_missing_field_is_refused():
     candidate = {k: v for k, v in APPROVED.items() if k != "deadlineMs"}
     assert violations(candidate) == ["missing_field:deadlineMs"]
@@ -1603,6 +1735,7 @@ def test_the_negative_record_cannot_qualify():
     assert gaps[:2] == ["synthetic", "not_qualified"]
     assert len(gaps) == 18
     assert {"unsigned:worker", "no_evidence:R6", "unset:expiresAt"} <= set(gaps)
+    assert len(qualification_gaps({"signedIdentities": None})) == 18
 
 
 def test_a_filled_record_has_no_gaps():
@@ -1678,7 +1811,8 @@ def contract_violations(
     problems += [
         f"unbound_policy:{key}"
         for key in POLICY_FIELDS
-        if key in candidate and candidate[key] not in bindings
+        if key in candidate
+        and (not isinstance(candidate[key], str) or candidate[key] not in bindings)
     ]
     problems += [
         f"relaxed:{key}"
@@ -1718,18 +1852,18 @@ def qualification_gaps(record: Mapping) -> list[str]:
         gaps.append("synthetic")
     if record.get("qualified") is not True:
         gaps.append("not_qualified")
-    identities = record.get("signedIdentities", {})
+    identities = record.get("signedIdentities") or {}
     gaps += [f"unsigned:{role}" for role in ROLES if not identities.get(role)]
-    evidence = record.get("compatibility", {})
+    evidence = record.get("compatibility") or {}
     gaps += [
         f"no_evidence:{group}"
         for group in GROUPS
-        if not evidence.get(group, {}).get("evidence")
+        if not (evidence.get(group) or {}).get("evidence")
     ]
     gaps += [f"unset:{key}" for key in ("reviewedAt", "expiresAt") if not record.get(key)]
-    if record.get("revisions", {}).get("reconciled") is None:
+    if (record.get("revisions") or {}).get("reconciled") is None:
         gaps.append("unset:revisions.reconciled")
-    if record.get("runtime", {}).get("memoryLimitBytes") is None:
+    if (record.get("runtime") or {}).get("memoryLimitBytes") is None:
         gaps.append("unset:runtime.memoryLimitBytes")
     return gaps
 ```
@@ -1737,7 +1871,7 @@ def qualification_gaps(record: Mapping) -> list[str]:
 - [ ] **Step 4: Run the test to verify it passes**
 
 Run: `python -m pytest -q tests/test_worker_contract.py`
-Expected: PASS, `7 passed`
+Expected: PASS, `8 passed`
 
 - [ ] **Step 5: Commit**
 
@@ -1910,7 +2044,7 @@ git commit -m "test(worker): check the delegation fixtures against each other"
 - [ ] **Step 1: Check the whole package and its style**
 
 Run: `python -m pytest -q tests/test_worker_triage.py tests/test_worker_replay.py tests/test_worker_recovery.py tests/test_worker_credit.py tests/test_worker_bounds.py tests/test_worker_splits.py tests/test_worker_junit.py tests/test_worker_screen.py tests/test_worker_contract.py tests/test_worker_fixtures.py`
-Expected: PASS, `66 passed`
+Expected: PASS, `73 passed`
 
 Run: `python -m ruff check omlx/worker_triage.py omlx/worker_contract.py omlx/worker_eval tests/test_worker_triage.py tests/test_worker_replay.py tests/test_worker_recovery.py tests/test_worker_credit.py tests/test_worker_bounds.py tests/test_worker_splits.py tests/test_worker_junit.py tests/test_worker_screen.py tests/test_worker_contract.py tests/test_worker_fixtures.py`
 Expected: `All checks passed!`
@@ -1937,7 +2071,7 @@ Write `$HOME/omlx-screen/population.json` from the operator's own usage records 
 Run: `python -m omlx.worker_eval.screen tests/fixtures/worker $(printf -- '--junit %s ' "$HOME"/omlx-screen/*.xml) --population "$HOME/omlx-screen/population.json"`
 Expected: exit 0 and `stop`, `inconclusive` or `candidate`.
 
-If the build cost, monthly benefit and monthly ongoing cost are all priced, run `python -c "from omlx.worker_eval.recovery import break_even_months; print(break_even_months(BUILD, BENEFIT, ONGOING))"` with the three numbers. It prints the months to repay, `never`, or `None` when a price is unknown. `None` means no monetary claim.
+If the build cost, monthly benefit and monthly ongoing cost are all priced, run `python -c "from omlx.worker_eval.recovery import break_even_months; print(break_even_months(BUILD, BENEFIT, ONGOING))"` with the three numbers. It prints the months to repay as an exact fraction such as `4` or `100/27`, `never`, or `None` when a price is unknown. `None` means no monetary claim.
 
 - [ ] **Step 5: Add the new term to the glossary**
 
@@ -1982,7 +2116,7 @@ git commit -m "docs(worker): record the offline value screen decision"
 
 WP1 is complete when all of the following hold:
 
-1. The 66 offline tests and the ruff check in Task 11 Step 1 pass on the committed tree.
+1. The 73 offline tests and the ruff check in Task 11 Step 1 pass on the committed tree.
 2. The ADR records a verdict from real runner outcomes. A verdict from synthetic controls alone does not close WP1.
 3. For `stop` or `inconclusive`, no later package starts. For `candidate`, the next action is a review that settles the maintainer decision and findings 2–7 above, then a WP2 plan in this format.
 
