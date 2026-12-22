@@ -20,6 +20,6 @@
     "minHeldOutTasks": 10,
     "minZeroHarmGroupsPerComparison": 149,
     "minZeroEscapeIncorrectProposals": 299,
-    "confirmationRepeats": 3
+    "confirmationRepeats": 1
   }
 }

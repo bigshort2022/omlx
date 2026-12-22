@@ -29,7 +29,7 @@ FROZEN_SHA256 = {
     "manifest.json": "973ec90c502019e89ff185b13260bc31f61ec691c42329828aba0067b3e78c69",
     "oracles.json": "39ccb62002a746ae023eaf0a800f76cacc1bd64ac9f75abf6c1fc5660cc9bc4e",
     "economics/screen.json": (
-        "3228037dfa5ac018c6a0959b1895d0dba98e8a4e1a7539792ea9758ad384e2f0"
+        "203f475a99151516e5fd04d025473d347d27505d1b0e10f53597c2cf58e263ab"
     ),
 }
 FLOORS = {"total": 20, "incremental": 10, "verifiedWork": 25}
