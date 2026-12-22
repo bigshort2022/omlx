@@ -44,6 +44,7 @@ def test_each_observed_harm_raises_the_required_sample():
 def test_wilson_lower_matches_the_design_example():
     assert wilson_lower(10, 10) == pytest.approx(0.7225, abs=1e-4)
     assert wilson_lower(0, 0) is None
+    assert wilson_lower(0, 21) == 0.0
 
 
 def test_confirmation_tolerates_two_failed_tasks_in_149():
@@ -92,3 +93,4 @@ def test_confirmation_load_rounds_up_and_honors_the_tighter_cap():
     assert confirmation_load(**SIZES, per_hour=6, per_day=60)["minOperatorHours"] == 149
     assert confirmation_load(**SIZES, per_hour=1, per_day=60)["minDays"] == 38
     assert confirmation_load(**SIZES, per_hour=12, per_day=24)["minDays"] == 38
+    assert confirmation_load(**SIZES, per_hour=12, per_day=6)["minDays"] == 149
