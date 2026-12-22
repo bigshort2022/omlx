@@ -80,20 +80,31 @@ def test_synthetic_controls_alone_are_inconclusive(capsys):
 
 
 def test_rules_that_resolve_almost_everything_stop_the_class(capsys, tmp_path):
-    code, out = run(capsys, FIXTURES, "--junit", junit(tmp_path, 9, 1))
+    code, out = run(capsys, FIXTURES, "--junit", junit(tmp_path, 17, 1))
     assert code == 0
     assert out["observed"] == {
-        "arrivals": 10,
+        "arrivals": 18,
         "repeatsDropped": 0,
-        "rulesResolvedUnverified": 9,
+        "rulesResolvedUnverified": 17,
         "abstained": 1,
-        "localWorkCeilingPercent": 10.0,
+        "localWorkCeilingPercent": 5.56,
     }
     assert (out["verdict"], out["reasons"]) == ("stop", ["rules_leave_too_little"])
 
 
+def test_too_few_failures_cannot_stop_the_class(capsys, tmp_path):
+    too_few = ("inconclusive", ["too_few_failed_arrivals"])
+    for resolved, unresolved in ((1, 0), (10, 0), (16, 1)):
+        argv = ("--junit", junit(tmp_path, resolved, unresolved))
+        assert decided(capsys, FIXTURES, *argv) == too_few, (resolved, unresolved)
+        favorable = (*argv, "--population", population(tmp_path))
+        assert decided(capsys, FIXTURES, *favorable) == too_few, (resolved, unresolved)
+    enough = ("--junit", junit(tmp_path, 11, 0))
+    assert decided(capsys, FIXTURES, *enough) == ("stop", ["rules_leave_too_little"])
+
+
 def test_a_stop_from_real_outcomes_overrides_a_favorable_population(capsys, tmp_path):
-    argv = ("--junit", junit(tmp_path, 9, 1), "--population", population(tmp_path))
+    argv = ("--junit", junit(tmp_path, 17, 1), "--population", population(tmp_path))
     assert decided(capsys, FIXTURES, *argv) == ("stop", ["rules_leave_too_little"])
 
 
@@ -143,7 +154,7 @@ def test_two_suites_in_one_report_count_like_two_reports(capsys, tmp_path):
     _, two = run(capsys, FIXTURES, "--junit", parts[0], "--junit", parts[1])
     assert one["observed"] == two["observed"]
     assert (one["observed"]["arrivals"], one["observed"]["abstained"]) == (2, 0)
-    assert (one["verdict"], one["reasons"]) == ("stop", ["rules_leave_too_little"])
+    assert (one["verdict"], one["reasons"]) == (two["verdict"], two["reasons"])
 
 
 def test_a_run_without_failures_is_inconclusive_even_with_a_population(capsys, tmp_path):
@@ -264,7 +275,7 @@ def test_unreadable_input_is_invalid_without_a_traceback(capsys, tmp_path):
 def test_an_unreadable_population_is_invalid_even_when_rules_would_stop(capsys, tmp_path):
     bad = tmp_path / "population.json"
     bad.write_text("{")
-    argv = ("--junit", junit(tmp_path, 9, 1), "--population", bad)
+    argv = ("--junit", junit(tmp_path, 17, 1), "--population", bad)
     code, out = run(capsys, FIXTURES, *argv)
     assert (code, out["verdict"]) == (1, "invalid")
 

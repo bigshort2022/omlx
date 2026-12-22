@@ -1701,7 +1701,7 @@ git commit -m "feat(worker): read runner outcomes from JUnit output"
 | Verdict | Meaning | Exit |
 | --- | --- | --- |
 | `invalid` | The frozen controls or floors no longer reproduce, or an input could not be read. Trust nothing else in the output | 1 |
-| `stop` | Rules leave too little, or a measured population misses a floor. Keep rules or the parent | 0 |
+| `stop` | Rules leave too little in a sample large enough to prove it (one-sided 95% upper bound on the unresolved share below 25%), or a measured population misses a floor. Keep rules or the parent | 0 |
 | `inconclusive` | Evidence is missing. This is the result on synthetic data alone | 0 |
 | `candidate` | Observed runner outcomes and a measured population from an approved source clear every floor in the most favorable case. This permits a WP2 review, never execution | 0 |
 
@@ -2785,9 +2785,9 @@ For each test run the OMP parent would have triaged in the chosen window, have t
 - [ ] **Step 6: Run the screen on them**
 
 Run: `python -m omlx.worker_eval.screen tests/fixtures/worker $(printf -- '--junit %s ' "$HOME"/omlx-screen/*.xml)`
-Expected: exit 0 and one of `stop` with `rules_leave_too_little`, or `inconclusive` with `no_measured_population` or `no_failed_arrivals`.
+Expected: exit 0 and one of `stop` with `rules_leave_too_little`, or `inconclusive` with `no_measured_population`, `no_failed_arrivals` or `too_few_failed_arrivals`.
 
-`stop` ends the CI classification class: improve the rules or keep the parent, and go to Step 8. `no_failed_arrivals` means the window is too short: extend it once, before looking at any other number.
+`stop` ends the CI classification class: improve the rules or keep the parent, and go to Step 8. `no_failed_arrivals` and `too_few_failed_arrivals` mean the window is too short: extend it once, before looking at any other number.
 
 - [ ] **Step 7: Supply the measured population, only if Step 6 was `no_measured_population`**
 

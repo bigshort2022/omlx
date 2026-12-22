@@ -18,6 +18,7 @@ import sys
 from fractions import Fraction
 from pathlib import Path
 
+from omlx.worker_eval.bounds import exact_upper
 from omlx.worker_eval.junit import arrivals_from_junit, failure_key
 from omlx.worker_eval.recovery import POPULATION_FIELDS, ratio, screen_control
 from omlx.worker_eval.replay import replay_manifest, summarize
@@ -203,7 +204,11 @@ def run_screen(fixtures: Path, junit_paths=(), population_path=None) -> dict:
     elif observed is not None and (
         observed["abstained"] * 100 < FLOORS["verifiedWork"] * observed["arrivals"]
     ):
-        verdict, reasons = "stop", ["rules_leave_too_little"]
+        ceiling = exact_upper(observed["abstained"], observed["arrivals"])
+        if ceiling * 100 < FLOORS["verifiedWork"]:
+            verdict, reasons = "stop", ["rules_leave_too_little"]
+        else:
+            verdict, reasons = "inconclusive", ["too_few_failed_arrivals"]
     elif population is not None:
         verdict, reasons = _decide_population(population, observed)
     elif observed is None:

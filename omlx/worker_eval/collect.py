@@ -60,6 +60,7 @@ def install() -> None:
     sources.extend(
         f"omlx/worker_eval/{name}.py"
         for name in (
+            "bounds",
             "capture",
             "collect",
             "junit",
