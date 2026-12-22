@@ -1100,16 +1100,27 @@ git commit -m "feat(worker): bound and size the confirmation study"
 """Independence units, split leakage and the live-trial allowance."""
 
 import json
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
 
-from omlx.worker_eval.splits import independent_groups, live_trial_blockers
+from omlx.worker_eval.splits import (
+    LIVE_LIMITS,
+    independent_groups,
+    live_trial_blockers,
+)
 
 SCREEN = json.loads(
     (Path(__file__).parent / "fixtures/worker/economics/screen.json").read_text()
 )
 SPLITS = SCREEN["trialPolicy"]["splits"]
+NOW = datetime(2026, 12, 21, tzinfo=UTC)
+FUNDED = {
+    "liveAuthorized": True,
+    "expiresAt": "2027-01-31T00:00:00Z",
+    "limits": dict.fromkeys(LIVE_LIMITS, 0),
+}
 
 
 def test_ten_rewrites_of_one_incident_are_one_group():
@@ -1133,6 +1144,7 @@ def test_groups_are_counted_per_split_in_declared_order():
         "held-out-pilot": 0,
         "confirmation": 0,
     }
+    assert list(independent_groups(items, SPLITS)) == SPLITS
 
 
 def test_a_group_in_two_splits_is_leakage():
@@ -1150,7 +1162,36 @@ def test_an_undeclared_split_is_rejected():
 
 
 def test_the_synthetic_policy_cannot_fund_live_work():
-    assert live_trial_blockers(SCREEN["trialPolicy"]) == ["not_authorized", "no_expiry"]
+    blockers = live_trial_blockers(SCREEN["trialPolicy"], now=NOW)
+    assert blockers == ["not_authorized", "no_expiry"]
+
+
+def test_a_complete_unexpired_policy_has_no_blockers():
+    assert live_trial_blockers(FUNDED, now=NOW) == []
+
+
+def test_only_the_literal_true_authorizes():
+    for value in ("true", 1, None):
+        policy = FUNDED | {"liveAuthorized": value}
+        assert live_trial_blockers(policy, now=NOW) == ["not_authorized"], value
+    missing = {key: value for key, value in FUNDED.items() if key != "liveAuthorized"}
+    assert live_trial_blockers(missing, now=NOW) == ["not_authorized"]
+
+
+def test_an_expiry_must_be_a_future_instant_with_a_zone():
+    for value in ("", "never", False, 0, "2027-01-31T00:00:00"):
+        policy = FUNDED | {"expiresAt": value}
+        assert live_trial_blockers(policy, now=NOW) == ["no_expiry"], value
+    past = FUNDED | {"expiresAt": "2001-01-01T00:00:00Z"}
+    assert live_trial_blockers(past, now=NOW) == ["expired"]
+
+
+def test_a_limit_must_be_a_finite_non_negative_number():
+    for value in (None, -1, float("inf"), float("nan"), "unlimited", True, []):
+        policy = FUNDED | {"limits": FUNDED["limits"] | {"energyWh": value}}
+        assert live_trial_blockers(policy, now=NOW) == ["unset_limit:energyWh"], value
+    no_limits = live_trial_blockers(FUNDED | {"limits": None}, now=NOW)
+    assert no_limits == [f"unset_limit:{name}" for name in LIVE_LIMITS]
 
 
 def test_an_unset_limit_blocks_even_when_authorized():
@@ -1159,7 +1200,7 @@ def test_an_unset_limit_blocks_even_when_authorized():
         "expiresAt": "2027-01-31T00:00:00Z",
         "limits": {"frontierTokens": 1000, "billedSpend": 0, "energyWh": None},
     }
-    assert live_trial_blockers(policy) == [
+    assert live_trial_blockers(policy, now=NOW) == [
         "unset_limit:generatedTokens",
         "unset_limit:occupiedSlotSeconds",
         "unset_limit:energyWh",
@@ -1177,11 +1218,13 @@ Expected: FAIL with `ModuleNotFoundError: No module named 'omlx.worker_eval.spli
 
 ```python title="omlx/worker_eval/splits.py"
 # SPDX-License-Identifier: Apache-2.0
-"""Keep related work in one independent group and one split."""
+"""Keep related work in one group and one split; vet a trial policy."""
 
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping, Sequence
+from datetime import UTC, datetime
+from math import isfinite
 
 LIVE_LIMITS = (
     "frontierTokens",
@@ -1204,7 +1247,7 @@ def independent_groups(items: Iterable[Mapping], splits: Sequence[str]) -> dict[
     for item in items:
         group, split = item["group"], item["split"]
         if split not in splits:
-            raise ValueError(f"undeclared split: {split}")
+            raise ValueError("an item names an undeclared split")
         if home.setdefault(group, split) != split:
             raise ValueError(f"a group spans {home[group]} and {split}")
     counts = dict.fromkeys(splits, 0)
@@ -1213,26 +1256,56 @@ def independent_groups(items: Iterable[Mapping], splits: Sequence[str]) -> dict[
     return counts
 
 
-def live_trial_blockers(policy: Mapping) -> list[str]:
+def _expiry(value) -> datetime | None:
+    """An expiry instant with a time zone, or ``None`` if the value is not one."""
+    if not isinstance(value, str):
+        return None
+    try:
+        moment = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    return moment if moment.tzinfo is not None else None
+
+
+def _is_cap(value) -> bool:
+    """A finite, non-negative number. A boolean is not a number here."""
+    return (
+        isinstance(value, int | float)
+        and not isinstance(value, bool)
+        and isfinite(value)
+        and value >= 0
+    )
+
+
+def live_trial_blockers(policy: Mapping, *, now: datetime | None = None) -> list[str]:
     """Reasons a trial policy cannot fund live work. Empty means it can.
 
-    A zero limit is a real cap. A missing or null limit is unknown, and
-    unknown is never treated as unlimited.
+    Only the literal ``True`` authorizes. The expiry must be a future
+    instant with a time zone. A zero limit is a real cap; anything that is
+    not a finite, non-negative number is unknown, and unknown is never
+    treated as unlimited.
     """
     blockers = []
     if policy.get("liveAuthorized") is not True:
         blockers.append("not_authorized")
-    if policy.get("expiresAt") is None:
+    expiry = _expiry(policy.get("expiresAt"))
+    if expiry is None:
         blockers.append("no_expiry")
-    limits = policy.get("limits", {})
-    blockers += [f"unset_limit:{name}" for name in LIVE_LIMITS if limits.get(name) is None]
+    elif expiry <= (now or datetime.now(UTC)):
+        blockers.append("expired")
+    limits = policy.get("limits")
+    if not isinstance(limits, Mapping):
+        limits = {}
+    blockers += [
+        f"unset_limit:{name}" for name in LIVE_LIMITS if not _is_cap(limits.get(name))
+    ]
     return blockers
 ```
 
 - [ ] **Step 4: Run the test to verify it passes**
 
 Run: `python -m pytest -q tests/test_worker_splits.py`
-Expected: PASS, `6 passed`
+Expected: PASS, `10 passed`
 
 - [ ] **Step 5: Commit**
 
@@ -1319,6 +1392,15 @@ def test_passing_and_skipped_cases_are_not_arrivals():
 def test_document_type_declarations_are_refused():
     with pytest.raises(ValueError, match="document type"):
         arrivals_from_junit('<!DOCTYPE x [<!ENTITY a "b">]><testsuite/>')
+
+
+def test_a_nameless_case_is_refused_rather_than_merged():
+    xml = (
+        '<testsuite><testcase classname="t">'
+        '<failure type="AssertionError"/></testcase></testsuite>'
+    )
+    with pytest.raises(ValueError, match="no name"):
+        arrivals_from_junit(xml)
 ```
 
 - [ ] **Step 2: Run the test to verify it fails**
@@ -1348,7 +1430,10 @@ def arrivals_from_junit(xml_text: str) -> list[dict]:
         raise ValueError("document type declarations are not accepted")
     by_test: dict[str, list] = {}
     for case in ElementTree.fromstring(xml_text).iter("testcase"):
-        test = f"{case.get('classname', '')}::{case.get('name', '')}"
+        name = case.get("name")
+        if not name:
+            raise ValueError("a test case has no name")
+        test = f"{case.get('classname', '')}::{name}"
         for node in case:
             if node.tag in ("failure", "error"):
                 event = (test, "failed", _diagnostic(node))
@@ -1366,7 +1451,7 @@ def _diagnostic(node) -> str:
 - [ ] **Step 4: Run the test to verify it passes**
 
 Run: `python -m pytest -q tests/test_worker_junit.py`
-Expected: PASS, `5 passed`
+Expected: PASS, `6 passed`
 
 - [ ] **Step 5: Commit**
 
@@ -1983,6 +2068,7 @@ MANIFEST = json.loads((FIXTURES / "worker/manifest.json").read_text())
 ORACLES = json.loads((FIXTURES / "worker/oracles.json").read_text())
 TRIAGE = json.loads((FIXTURES / "worker/contracts/triage.json").read_text())
 RECORD = json.loads((FIXTURES / "worker/contracts/qualification.json").read_text())
+SCREEN = json.loads((FIXTURES / "worker/economics/screen.json").read_text())
 CASE_KEYS = {"group", "stratum", "test", "events", "padAt"}
 
 
@@ -2082,6 +2168,19 @@ def test_the_rules_declare_what_the_classifier_assumes():
         assert voters, case["group"]
 
 
+def test_the_screen_pins_the_design_floors_and_sample_sizes():
+    policy = SCREEN["trialPolicy"]
+    assert SCREEN["thresholdsPercent"] == {
+        "total": 20,
+        "incremental": 10,
+        "verifiedWork": 25,
+    }
+    assert policy["minZeroHarmGroupsPerComparison"] == 149
+    assert policy["minZeroEscapeIncorrectProposals"] == 299
+    assert policy["confirmationRepeats"] == 3
+    assert (policy["developmentTasks"], policy["minHeldOutTasks"]) == (30, 10)
+
+
 def test_contract_record_and_wire_scenario_describe_one_configuration():
     contract = TRIAGE["contract"]
     profile = TRIAGE["bindings"][contract["executionProfile"]]
@@ -2105,7 +2204,7 @@ def test_contract_record_and_wire_scenario_describe_one_configuration():
 - [ ] **Step 2: Run the test**
 
 Run: `python -m pytest -q tests/test_worker_fixtures.py`
-Expected: PASS, `6 passed`
+Expected: PASS, `7 passed`
 
 - [ ] **Step 3: Commit**
 
@@ -2124,7 +2223,7 @@ git commit -m "test(worker): check the delegation fixtures against each other"
 - [ ] **Step 1: Check the whole package and its style**
 
 Run: `python -m pytest -q tests/test_worker_triage.py tests/test_worker_replay.py tests/test_worker_recovery.py tests/test_worker_credit.py tests/test_worker_bounds.py tests/test_worker_splits.py tests/test_worker_junit.py tests/test_worker_screen.py tests/test_worker_contract.py tests/test_worker_fixtures.py`
-Expected: PASS, `76 passed`
+Expected: PASS, `82 passed`
 
 Run: `python -m ruff check omlx/worker_triage.py omlx/worker_contract.py omlx/worker_eval tests/test_worker_triage.py tests/test_worker_replay.py tests/test_worker_recovery.py tests/test_worker_credit.py tests/test_worker_bounds.py tests/test_worker_splits.py tests/test_worker_junit.py tests/test_worker_screen.py tests/test_worker_contract.py tests/test_worker_fixtures.py`
 Expected: `All checks passed!`
@@ -2196,7 +2295,7 @@ git commit -m "docs(worker): record the offline value screen decision"
 
 WP1 is complete when all of the following hold:
 
-1. The 76 offline tests and the ruff check in Task 11 Step 1 pass on the committed tree.
+1. The 82 offline tests and the ruff check in Task 11 Step 1 pass on the committed tree.
 2. The ADR records a verdict from real runner outcomes. A verdict from synthetic controls alone does not close WP1.
 3. For `stop` or `inconclusive`, no later package starts. For `candidate`, the next action is a review that settles findings 2–7 above, then a WP2 plan in this format.
 
