@@ -1327,7 +1327,7 @@ git commit -m "feat(worker): enforce independent groups and trial allowances"
 
 ## Task 7: Read real runner outcomes from JUnit
 
-This is the capture the archived evidence review asked for: trusted runner outcomes taken before any shell filtering. The parser reads only the runner's own `type` and `message` attributes and never the failure body. pytest writes no `type`; the message shapes in the test below were captured from pytest 9.1.1, including a bare `assert`, a setup error, and a failure followed by a teardown error as two sibling cases. A module that fails to import is reported as `collection failure` and abstains, because its exception type is only in the body. Failing subtests are several failure children of one case, and each one votes.
+This is the capture the archived evidence review asked for: trusted runner outcomes taken before any shell filtering. The parser reads only the runner's own `type` and `message` attributes and never the failure body. pytest writes no `type`; the message shapes in the test below were captured from pytest 9.1.1, including a bare `assert`, a setup error, and a failure followed by a teardown error as two sibling cases. A module that fails to import is reported as `collection failure` and abstains, because its exception type is only in the body. Failing subtests are several failure children of one case. Each one votes; pytest's roll-up child, `contains N failed subtests`, does not.
 
 **Files:**
 - Create: `omlx/worker_eval/junit.py`
@@ -1358,7 +1358,8 @@ NAMES = (
     "test_fail_then_teardown",
     "test_rows",
 )
-RUN = """<testsuites><testsuite name="pytest" tests="8" failures="5" errors="2">
+RUN = """<?xml version="1.0" encoding="utf-8"?>
+<testsuites><testsuite name="pytest" tests="8" failures="5" errors="2">
 <testcase classname="test_shapes" name="test_bare_assert">
   <failure message="assert 3 == 2">trace</failure></testcase>
 <testcase classname="test_shapes" name="test_message_assert">
@@ -1464,6 +1465,20 @@ def test_every_failure_child_of_one_case_votes():
     assert diagnostics(arrival) == ["AssertionError", "TimeoutError"]
 
 
+def test_the_subtests_roll_up_line_does_not_vote():
+    xml = (
+        '<testsuite><testcase classname="t" name="subtests">'
+        '<failure message="assert 0 == 1"/><failure message="assert 2 == 1"/>'
+        '<failure message="contains 2 failed subtests"/></testcase></testsuite>'
+    )
+    (arrival,) = arrivals_from_junit(xml)
+    assert diagnostics(arrival) == ["AssertionError", "AssertionError"]
+    assert classify_by_rules(arrival["events"], test=arrival["test"], rules=RULES) == (
+        "assertion"
+    )
+    assert diagnostic_of("contains 1 failed subtest") == "contains 1 failed subtest"
+
+
 def test_the_same_name_in_two_classes_is_two_tests():
     xml = (
         '<testsuite><testcase classname="tests.a" name="test_init">'
@@ -1531,6 +1546,7 @@ from xml.etree import ElementTree
 
 _PHASE = re.compile(r'failed on (?:setup|teardown) with "(.*)"', re.DOTALL)
 _DOTTED = re.compile(r"[A-Za-z_][\w.]*")
+_ROLLUP = re.compile(r"contains \d+ failed subtests?")
 
 
 def arrivals_from_junit(xml_text: str) -> list[dict]:
@@ -1538,8 +1554,9 @@ def arrivals_from_junit(xml_text: str) -> list[dict]:
 
     Cases that share a class name and a name are one test: pytest writes a
     failure and a teardown error as two sibling cases. The diagnostic is
-    the exception type the runner reports. Nothing is read from the
-    failure body.
+    the exception type the runner reports. pytest's roll-up child for
+    failed subtests repeats the others, so it does not vote beside them.
+    Nothing is read from the failure body.
     """
     if "<!DOCTYPE" in xml_text or "<!ENTITY" in xml_text:
         raise ValueError("document type declarations are not accepted")
@@ -1552,10 +1569,13 @@ def arrivals_from_junit(xml_text: str) -> list[dict]:
         if not name:
             raise ValueError("a test case has no name")
         test = f"{case.get('classname', '')}::{name}"
-        for node in case:
-            if node.tag in ("failure", "error"):
-                event = (test, "failed", _diagnostic(node))
-                by_test.setdefault(test, []).append(event)
+        found = [node for node in case if node.tag in ("failure", "error")]
+        voting = [
+            node for node in found if not _ROLLUP.fullmatch(node.get("message") or "")
+        ]
+        for node in voting or found:
+            event = (test, "failed", _diagnostic(node))
+            by_test.setdefault(test, []).append(event)
     return [{"test": test, "events": events} for test, events in by_test.items()]
 
 
@@ -1582,7 +1602,7 @@ def _diagnostic(node) -> str:
 - [ ] **Step 4: Run the test to verify it passes**
 
 Run: `python -m pytest -q tests/test_worker_junit.py`
-Expected: PASS, `13 passed`
+Expected: PASS, `14 passed`
 
 - [ ] **Step 5: Commit**
 
@@ -2373,7 +2393,7 @@ git commit -m "test(worker): check the delegation fixtures against each other"
 - [ ] **Step 1: Check the whole package and its style**
 
 Run: `python -m pytest -q tests/test_worker_triage.py tests/test_worker_replay.py tests/test_worker_recovery.py tests/test_worker_credit.py tests/test_worker_bounds.py tests/test_worker_splits.py tests/test_worker_junit.py tests/test_worker_screen.py tests/test_worker_contract.py tests/test_worker_fixtures.py`
-Expected: PASS, `92 passed`
+Expected: PASS, `93 passed`
 
 Run: `python -m ruff check omlx/worker_triage.py omlx/worker_contract.py omlx/worker_eval tests/test_worker_triage.py tests/test_worker_replay.py tests/test_worker_recovery.py tests/test_worker_credit.py tests/test_worker_bounds.py tests/test_worker_splits.py tests/test_worker_junit.py tests/test_worker_screen.py tests/test_worker_contract.py tests/test_worker_fixtures.py`
 Expected: `All checks passed!`
@@ -2445,7 +2465,7 @@ git commit -m "docs(worker): record the offline value screen decision"
 
 WP1 is complete when all of the following hold:
 
-1. The 92 offline tests and the ruff check in Task 11 Step 1 pass on the committed tree.
+1. The 93 offline tests and the ruff check in Task 11 Step 1 pass on the committed tree.
 2. The ADR records a verdict from real runner outcomes. A verdict from synthetic controls alone does not close WP1.
 3. For `stop` or `inconclusive`, no later package starts. For `candidate`, the next action is a review that settles findings 2–7 above, then a WP2 plan in this format.
 
