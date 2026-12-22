@@ -132,40 +132,47 @@ def _observe(junit_paths, rules) -> dict:
     }
 
 
-def _field_problems(population) -> list[str]:
-    """Fields that are missing, or are not plain numbers of the right kind."""
-    problems = []
+def _field_problems(population) -> tuple[list[str], list[str]]:
+    """Fields that are not plain numbers of the right kind, and unset fields."""
+    wrong, unset = [], []
     for name in POPULATION_FIELDS:
         value = population.get(name)
         kind = int if name in COUNT_FIELDS else int | Fraction
         if value is None:
-            problems.append(f"unavailable:{name}")
+            unset.append(name)
         elif isinstance(value, bool) or not isinstance(value, kind):
-            problems.append(f"impossible:{name}")
-    return problems
+            wrong.append(name)
+    return wrong, unset
 
 
 def _decide_population(population, observed) -> tuple[str, list[str]]:
-    """Score a measured population; it passes only beside observed outcomes."""
+    """Score a measured population; it passes only beside observed outcomes.
+
+    A floor that the known numbers already miss stops the class even when
+    other numbers are unset: no value of an unset number can rescue it.
+    """
     if population.get("source") != MEASURED_SOURCE:
         return "inconclusive", ["unapproved_source"]
-    problems = _field_problems(population)
-    if problems:
-        return "inconclusive", problems
+    wrong, unset = _field_problems(population)
+    if wrong:
+        return "inconclusive", [f"impossible:{name}" for name in wrong]
     outcome = screen_control(population, FLOORS)
     wrong = list(outcome["impossible"])
-    if observed is not None:
-        credited, required = population["maxCredited"], population["answerRequired"]
+    credited, required = population.get("maxCredited"), population.get("answerRequired")
+    if observed is not None and credited is not None:
         if credited > observed["abstained"]:
             wrong.append("maxCredited_above_abstentions")
-        if credited * observed["arrivals"] > observed["abstained"] * required:
+        if required is not None and (
+            credited * observed["arrivals"] > observed["abstained"] * required
+        ):
             wrong.append("maxCredited_above_ceiling")
     if wrong:
         return "inconclusive", [f"impossible:{name}" for name in wrong]
-    if outcome["unavailable"]:
-        return "inconclusive", [f"unavailable:{name}" for name in outcome["unavailable"]]
     if outcome["misses"]:
         return "stop", [f"miss:{name}" for name in outcome["misses"]]
+    unavailable = unset or outcome["unavailable"]
+    if unavailable:
+        return "inconclusive", [f"unavailable:{name}" for name in unavailable]
     if observed is None:
         return "inconclusive", ["no_observed_population"]
     return "candidate", []

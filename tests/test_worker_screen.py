@@ -126,6 +126,26 @@ def test_reordered_failure_children_are_the_same_failure(capsys, tmp_path):
     assert (out["observed"]["arrivals"], out["observed"]["repeatsDropped"]) == (1, 1)
 
 
+def test_two_suites_in_one_report_count_like_two_reports(capsys, tmp_path):
+    def report(name, *kinds):
+        suites = "".join(
+            f'<testsuite><testcase classname="t" name="x"><failure type="{kind}"/>'
+            "</testcase></testsuite>"
+            for kind in kinds
+        )
+        path = tmp_path / name
+        path.write_text(f"<testsuites>{suites}</testsuites>")
+        return path
+
+    merged = report("merged.xml", "AssertionError", "TimeoutError")
+    parts = (report("a.xml", "AssertionError"), report("b.xml", "TimeoutError"))
+    _, one = run(capsys, FIXTURES, "--junit", merged)
+    _, two = run(capsys, FIXTURES, "--junit", parts[0], "--junit", parts[1])
+    assert one["observed"] == two["observed"]
+    assert (one["observed"]["arrivals"], one["observed"]["abstained"]) == (2, 0)
+    assert (one["verdict"], one["reasons"]) == ("stop", ["rules_leave_too_little"])
+
+
 def test_a_run_without_failures_is_inconclusive_even_with_a_population(capsys, tmp_path):
     green = tmp_path / "green.xml"
     green.write_text('<testsuite><testcase classname="t" name="ok"/></testsuite>')
@@ -154,6 +174,20 @@ def test_missing_or_zero_population_numbers_are_inconclusive(capsys, tmp_path):
     assert missing == ("inconclusive", ["unavailable:E"])
     empty = population(tmp_path, answerRequired=0, maxCredited=0)
     assert decided(capsys, *alone, empty) == ("inconclusive", ["unavailable:verifiedWork"])
+
+
+def test_a_proven_floor_miss_stops_even_when_other_numbers_are_unset(capsys, tmp_path):
+    alone = (FIXTURES, "--population")
+    few = population(tmp_path, maxCredited=4, maxAvoidable=None)
+    assert decided(capsys, *alone, few) == ("stop", ["miss:verifiedWork"])
+    costly = population(tmp_path, minOverhead=2_001, A=None)
+    assert decided(capsys, *alone, costly) == ("stop", ["miss:incremental"])
+    untrue = population(tmp_path, maxCredited=4, A=-1)
+    assert decided(capsys, *alone, untrue) == ("inconclusive", ["impossible:A"])
+    observed = (FIXTURES, "--junit", junit(tmp_path, 5, 5), "--population")
+    uncounted = population(tmp_path, maxCredited=None)
+    got = decided(capsys, *observed, uncounted)
+    assert got == ("inconclusive", ["unavailable:maxCredited"])
 
 
 def test_numbers_that_cannot_be_true_cannot_decide(capsys, tmp_path):
