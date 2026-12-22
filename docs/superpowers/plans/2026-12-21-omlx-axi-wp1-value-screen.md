@@ -1157,8 +1157,9 @@ def test_a_group_in_two_splits_is_leakage():
 
 
 def test_an_undeclared_split_is_rejected():
-    with pytest.raises(ValueError, match="undeclared split"):
+    with pytest.raises(ValueError, match="undeclared split") as error:
         independent_groups([{"group": "a", "split": "tuning"}], SPLITS)
+    assert "tuning" not in str(error.value)
 
 
 def test_the_synthetic_policy_cannot_fund_live_work():
@@ -1184,6 +1185,15 @@ def test_an_expiry_must_be_a_future_instant_with_a_zone():
         assert live_trial_blockers(policy, now=NOW) == ["no_expiry"], value
     past = FUNDED | {"expiresAt": "2001-01-01T00:00:00Z"}
     assert live_trial_blockers(past, now=NOW) == ["expired"]
+    at_now = FUNDED | {"expiresAt": "2026-12-21T00:00:00Z"}
+    assert live_trial_blockers(at_now, now=NOW) == ["expired"]
+
+
+def test_without_a_given_time_the_current_time_decides():
+    assert live_trial_blockers(FUNDED | {"expiresAt": "2001-01-01T00:00:00Z"}) == [
+        "expired"
+    ]
+    assert live_trial_blockers(FUNDED | {"expiresAt": "9999-01-01T00:00:00Z"}) == []
 
 
 def test_a_limit_must_be_a_finite_non_negative_number():
@@ -1278,9 +1288,10 @@ def _is_cap(value) -> bool:
 
 
 def live_trial_blockers(policy: Mapping, *, now: datetime | None = None) -> list[str]:
-    """Reasons a trial policy cannot fund live work. Empty means it can.
+    """Reasons a trial policy cannot fund live work.
 
-    Only the literal ``True`` authorizes. The expiry must be a future
+    An empty list means no blocker was found; it authorizes nothing by
+    itself. Only the literal ``True`` authorizes. The expiry must be a future
     instant with a time zone. A zero limit is a real cap; anything that is
     not a finite, non-negative number is unknown, and unknown is never
     treated as unlimited.
@@ -1305,7 +1316,7 @@ def live_trial_blockers(policy: Mapping, *, now: datetime | None = None) -> list
 - [ ] **Step 4: Run the test to verify it passes**
 
 Run: `python -m pytest -q tests/test_worker_splits.py`
-Expected: PASS, `10 passed`
+Expected: PASS, `11 passed`
 
 - [ ] **Step 5: Commit**
 
@@ -1649,6 +1660,25 @@ def test_a_broken_control_invalidates_the_screen(capsys, tmp_path):
     code, out = run(capsys, fixtures)
     assert code == 1
     assert (out["verdict"], out["reasons"]) == ("invalid", ["control_mismatch:rules-dominate"])
+
+
+def test_a_wrong_rule_on_the_controls_invalidates_the_screen(capsys, tmp_path):
+    fixtures = tmp_path / "worker"
+    shutil.copytree(FIXTURES, fixtures)
+    manifest = fixtures / "manifest.json"
+    data = json.loads(manifest.read_text())
+    data["rules"]["exactMatches"]["AssertionError"] = "timeout"
+    manifest.write_text(json.dumps(data))
+    code, out = run(capsys, fixtures)
+    assert code == 1
+    assert (out["verdict"], out["reasons"]) == ("invalid", ["rules_wrong_on_controls"])
+
+
+def test_a_ceiling_exactly_at_the_floor_does_not_stop(capsys, tmp_path):
+    cases = [("a", KNOWN), ("b", KNOWN), ("c", KNOWN), ("odd", ODD)]
+    _, out = run(capsys, FIXTURES, "--junit", junit(tmp_path, cases))
+    assert out["observed"]["localWorkCeilingPercent"] == 25.0
+    assert (out["verdict"], out["reasons"]) == ("inconclusive", ["no_measured_population"])
 ```
 
 - [ ] **Step 2: Run the test to verify it fails**
@@ -1806,7 +1836,7 @@ if __name__ == "__main__":
 - [ ] **Step 4: Run the test to verify it passes**
 
 Run: `python -m pytest -q tests/test_worker_screen.py`
-Expected: PASS, `14 passed`
+Expected: PASS, `16 passed`
 
 - [ ] **Step 5: Run the command on the synthetic controls**
 
@@ -2223,7 +2253,7 @@ git commit -m "test(worker): check the delegation fixtures against each other"
 - [ ] **Step 1: Check the whole package and its style**
 
 Run: `python -m pytest -q tests/test_worker_triage.py tests/test_worker_replay.py tests/test_worker_recovery.py tests/test_worker_credit.py tests/test_worker_bounds.py tests/test_worker_splits.py tests/test_worker_junit.py tests/test_worker_screen.py tests/test_worker_contract.py tests/test_worker_fixtures.py`
-Expected: PASS, `82 passed`
+Expected: PASS, `85 passed`
 
 Run: `python -m ruff check omlx/worker_triage.py omlx/worker_contract.py omlx/worker_eval tests/test_worker_triage.py tests/test_worker_replay.py tests/test_worker_recovery.py tests/test_worker_credit.py tests/test_worker_bounds.py tests/test_worker_splits.py tests/test_worker_junit.py tests/test_worker_screen.py tests/test_worker_contract.py tests/test_worker_fixtures.py`
 Expected: `All checks passed!`
@@ -2295,7 +2325,7 @@ git commit -m "docs(worker): record the offline value screen decision"
 
 WP1 is complete when all of the following hold:
 
-1. The 82 offline tests and the ruff check in Task 11 Step 1 pass on the committed tree.
+1. The 85 offline tests and the ruff check in Task 11 Step 1 pass on the committed tree.
 2. The ADR records a verdict from real runner outcomes. A verdict from synthetic controls alone does not close WP1.
 3. For `stop` or `inconclusive`, no later package starts. For `candidate`, the next action is a review that settles findings 2–7 above, then a WP2 plan in this format.
 
