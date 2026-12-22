@@ -2644,12 +2644,14 @@ git add tests/test_worker_fixtures.py
 git commit -m "test(worker): check the delegation fixtures against each other"
 ```
 
-## Task 11: Run the screen on real outcomes and record the decision
+## Task 11: Document the screen, then run it on real outcomes
 
 **Files:**
-- Modify: `CONTEXT.md` (after the "Recovered frontier capacity" entry)
+- Modify: `CONTEXT.md` (append)
 - Modify: `docs/TESTING.md` (append)
-- Create: `docs/adr/0004-screen-value-before-runtime-work.md` (use the next free number if 0004 is taken)
+- Create, after the screen has run: `docs/adr/0005-screen-value-before-runtime-work.md` (use the next free number if 0005 is taken)
+
+Steps 1–4 need no data. Steps 5–8 need runner outcomes from the operator's ordinary work and the operator's usage records. Nobody may invent either, so an agent stops after Step 4.
 
 - [ ] **Step 1: Check the whole package and its style**
 
@@ -2659,20 +2661,47 @@ Expected: PASS, `98 passed`
 Run: `python -m ruff check omlx/worker_triage.py omlx/worker_contract.py omlx/worker_eval tests/test_worker_triage.py tests/test_worker_replay.py tests/test_worker_recovery.py tests/test_worker_credit.py tests/test_worker_bounds.py tests/test_worker_splits.py tests/test_worker_junit.py tests/test_worker_screen.py tests/test_worker_contract.py tests/test_worker_fixtures.py`
 Expected: `All checks passed!`
 
-- [ ] **Step 2: Capture runner outcomes from the parent's ordinary work**
+- [ ] **Step 2: Add the new term to the glossary**
+
+Append to `CONTEXT.md`, after a blank line:
+
+```markdown
+**Local work ceiling**: The share of answer-required arrivals that the frozen rules leave unresolved. Verified local work cannot exceed it, because a rule resolution earns no model credit.
+```
+
+- [ ] **Step 3: Document the commands**
+
+Append to `docs/TESTING.md`, after a blank line:
+
+```markdown
+## Delegation value screen
+
+Run `python -m pytest -q tests/test_worker_triage.py tests/test_worker_replay.py tests/test_worker_recovery.py tests/test_worker_credit.py tests/test_worker_bounds.py tests/test_worker_splits.py tests/test_worker_junit.py tests/test_worker_screen.py tests/test_worker_contract.py tests/test_worker_fixtures.py` for the offline delegation checks. They use only the synthetic fixtures in `tests/fixtures/worker/` and `tests/fixtures/worker_v1.json`, need no model and never open a socket.
+
+Run `python -m omlx.worker_eval.screen tests/fixtures/worker --junit RUN.xml` to count how many real failed tests the frozen rules leave unresolved. The command prints counts and a verdict only. `candidate` needs both runner outcomes and a measured population, and permits a review of the next work package; no verdict authorizes inference. The command pins the SHA-256 of `manifest.json`, `oracles.json` and `economics/screen.json`: when one of them changes on purpose, update its digest in `omlx/worker_eval/screen.py` in the same change, or the screen reports `invalid`.
+```
+
+- [ ] **Step 4: Commit the documentation**
+
+```sh
+git add CONTEXT.md docs/TESTING.md
+git commit -m "docs(worker): document the offline value screen"
+```
+
+- [ ] **Step 5: Capture runner outcomes from the parent's ordinary work**
 
 For each test run the OMP parent would have triaged in the chosen window, have the runner write JUnit output to a directory outside the repository. For pytest add `--junitxml="$HOME/omlx-screen/$(date +%s).xml"`. Do not collect output from runs made only to produce failures. Do not copy these files into the repository.
 
-- [ ] **Step 3: Run the screen on them**
+- [ ] **Step 6: Run the screen on them**
 
 Run: `python -m omlx.worker_eval.screen tests/fixtures/worker $(printf -- '--junit %s ' "$HOME"/omlx-screen/*.xml)`
 Expected: exit 0 and one of `stop` with `rules_leave_too_little`, or `inconclusive` with `no_measured_population` or `no_failed_arrivals`.
 
-`stop` ends the CI classification class: improve the rules or keep the parent, and go to Step 5. `no_failed_arrivals` means the window is too short: extend it once, before looking at any other number.
+`stop` ends the CI classification class: improve the rules or keep the parent, and go to Step 8. `no_failed_arrivals` means the window is too short: extend it once, before looking at any other number.
 
-- [ ] **Step 4: Supply the measured population, only if Step 3 was `no_measured_population`**
+- [ ] **Step 7: Supply the measured population, only if Step 6 was `no_measured_population`**
 
-Write `$HOME/omlx-screen/population.json` from the operator's own usage records for the same window. `A` and `E` are frontier tokens for the current workflow and for rules plus parent. `maxAvoidable` is the frontier work on rule abstentions that an accepted local finding could remove. `minOverhead` is the least routing, staging, approval and review it adds. `maxCredited` cannot exceed the abstention count from Step 3. Leave an unknown number as `null`; never estimate it as zero.
+Write `$HOME/omlx-screen/population.json` from the operator's own usage records for the same window. `A` and `E` are frontier tokens for the current workflow and for rules plus parent. `maxAvoidable` is the frontier work on rule abstentions that an accepted local finding could remove. `minOverhead` is the least routing, staging, approval and review it adds. `answerRequired` and `maxCredited` are whole counts, and `maxCredited` can exceed neither the abstention count nor the ceiling from Step 6. Leave an unknown number as `null`; never estimate it as zero. Keep `source` as `approved-aggregate` only if the numbers come from real records.
 
 ```json
 {"source": "approved-aggregate", "window": "2026-12-01/2026-12-21", "A": null, "E": null, "maxAvoidable": null, "minOverhead": null, "answerRequired": null, "maxCredited": null}
@@ -2681,31 +2710,11 @@ Write `$HOME/omlx-screen/population.json` from the operator's own usage records 
 Run: `python -m omlx.worker_eval.screen tests/fixtures/worker $(printf -- '--junit %s ' "$HOME"/omlx-screen/*.xml) --population "$HOME/omlx-screen/population.json"`
 Expected: exit 0 and `stop`, `inconclusive` or `candidate`.
 
-If the build cost, monthly benefit and monthly ongoing cost are all priced, run `python -c "from omlx.worker_eval.recovery import break_even_months; print(break_even_months(BUILD, BENEFIT, ONGOING))"` with the three numbers. It prints the months to repay as an exact fraction such as `4` or `100/27`, `never`, or `None` when a price is unknown. `None` means no monetary claim.
+If the build cost, monthly benefit and monthly ongoing cost are all priced, run `python -c "from omlx.worker_eval.recovery import break_even_months; print(break_even_months(BUILD, BENEFIT, ONGOING))"` with the three numbers. It prints the months to repay as an exact fraction such as `4` or `100/27`, `never`, or `None` when a price is unknown or negative. `None` means no monetary claim.
 
-- [ ] **Step 5: Add the new term to the glossary**
+- [ ] **Step 8: Record the decision**
 
-Append to `CONTEXT.md`:
-
-```markdown
-**Local work ceiling**: The share of answer-required arrivals that the frozen rules leave unresolved. Verified local work cannot exceed it, because a rule resolution earns no model credit.
-```
-
-- [ ] **Step 6: Document the commands**
-
-Append to `docs/TESTING.md`:
-
-```markdown
-## Delegation value screen
-
-Run `python -m pytest -q tests/test_worker_triage.py tests/test_worker_replay.py tests/test_worker_recovery.py tests/test_worker_credit.py tests/test_worker_bounds.py tests/test_worker_splits.py tests/test_worker_junit.py tests/test_worker_screen.py tests/test_worker_contract.py tests/test_worker_fixtures.py` for the offline delegation checks. They use only the synthetic fixtures in `tests/fixtures/worker/` and `tests/fixtures/worker_v1.json`, need no model and never open a socket.
-
-Run `python -m omlx.worker_eval.screen tests/fixtures/worker --junit RUN.xml` to count how many real failed tests the frozen rules leave unresolved. The command prints counts and a verdict only. `candidate` permits a review of the next work package; no verdict authorizes inference.
-```
-
-- [ ] **Step 7: Record the decision**
-
-Create `docs/adr/0004-screen-value-before-runtime-work.md`. Replace the two bracketed values with the verdict and reasons printed in Step 3 or Step 4; record no other output.
+Create `docs/adr/0005-screen-value-before-runtime-work.md`. Replace the two bracketed values with the verdict and reasons printed in Step 6 or Step 7; record no other output.
 
 ```markdown
 # Screen value from real runner outcomes before runtime work
@@ -2715,10 +2724,8 @@ Decide whether to build the delegation runtime from an offline screen of real fa
 Verdict on [window]: [verdict and reasons].
 ```
 
-- [ ] **Step 8: Commit**
-
 ```sh
-git add CONTEXT.md docs/TESTING.md docs/adr/0004-screen-value-before-runtime-work.md
+git add docs/adr/0005-screen-value-before-runtime-work.md
 git commit -m "docs(worker): record the offline value screen decision"
 ```
 
@@ -2727,7 +2734,7 @@ git commit -m "docs(worker): record the offline value screen decision"
 WP1 is complete when all of the following hold:
 
 1. The 98 offline tests and the ruff check in Task 11 Step 1 pass on the committed tree.
-2. The ADR records a verdict from real runner outcomes. A verdict from synthetic controls alone does not close WP1.
+2. The ADR from Task 11 Step 8 records a verdict from real runner outcomes. A verdict from synthetic controls alone does not close WP1.
 3. For `stop` or `inconclusive`, no later package starts. For `candidate`, the next action is a review that settles findings 2–7 above, then a WP2 plan in this format.
 
 No outcome of this plan authorizes a model call, a live trial or a deployment tier.
