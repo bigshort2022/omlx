@@ -868,6 +868,8 @@ from omlx.worker_eval.bounds import (
     wilson_lower,
 )
 
+SIZES = {"groups": 149, "repeats": 3, "arms": 5, "local_arms": 2}
+
 
 def test_zero_event_minimums_match_the_design():
     assert min_n(0.02) == 149
@@ -914,6 +916,7 @@ def test_correct_acceptance_needs_59_proposals_all_accepted():
 def test_out_of_range_inputs_are_errors_not_bounds():
     for call in (
         lambda: wilson_lower(11, 10),
+        lambda: wilson_lower(-1, 10),
         lambda: exact_upper(-1, 10),
         lambda: exact_lower(11, 10),
         lambda: exact_upper(5, 10, alpha=0),
@@ -921,25 +924,29 @@ def test_out_of_range_inputs_are_errors_not_bounds():
         lambda: min_n(0),
         lambda: min_n(1.0),
         lambda: min_n(0.02, events=-1),
+        lambda: min_n(0.02, alpha=1),
         lambda: required_run_success(149, 0.95, repeats=0),
-        lambda: confirmation_load(
-            groups=149, repeats=3, arms=5, local_arms=2, per_hour=0, per_day=60
-        ),
+        lambda: confirmation_load(**SIZES, per_hour=0, per_day=60),
+        lambda: confirmation_load(**SIZES, per_hour=12, per_day=0),
+        lambda: confirmation_load(**(SIZES | {"groups": -1}), per_hour=12, per_day=60),
     ):
         with pytest.raises(ValueError):
             call()
 
 
 def test_confirmation_load_under_the_personal_caps():
-    load = confirmation_load(
-        groups=149, repeats=3, arms=5, local_arms=2, per_hour=12, per_day=60
-    )
-    assert load == {
+    assert confirmation_load(**SIZES, per_hour=12, per_day=60) == {
         "armObservations": 2235,
         "maxLocalInvocations": 894,
         "minOperatorHours": 75,
         "minDays": 15,
     }
+
+
+def test_confirmation_load_rounds_up_and_honors_the_tighter_cap():
+    assert confirmation_load(**SIZES, per_hour=6, per_day=60)["minOperatorHours"] == 149
+    assert confirmation_load(**SIZES, per_hour=1, per_day=60)["minDays"] == 38
+    assert confirmation_load(**SIZES, per_hour=12, per_day=24)["minDays"] == 38
 ```
 
 - [ ] **Step 2: Run the test to verify it fails**
@@ -976,7 +983,7 @@ def wilson_lower(successes: int, n: int, z: float = Z_TWO_SIDED_95) -> float | N
     p = successes / n
     centre = p + z * z / (2 * n)
     spread = z * sqrt(p * (1 - p) / n + z * z / (4 * n * n))
-    return (centre - spread) / (1 + z * z / n)
+    return max(0.0, (centre - spread) / (1 + z * z / n))
 
 
 def _at_most(events: int, n: int, p: float) -> float:
@@ -1024,9 +1031,9 @@ def exact_lower(successes: int, n: int, alpha: float = 0.05) -> float | None:
 
 def min_n(ceiling: float, events: int = 0, alpha: float = 0.05) -> int:
     """Fewest independent groups whose exact upper bound is below ``ceiling``."""
-    if not 0 < ceiling < 1 or events < 0:
-        raise ValueError("ceiling must be inside 0..1 and events non-negative")
-    n = max(events + 1, ceil(log(alpha) / log(1 - ceiling)) - 1)
+    if not (0 < ceiling < 1 and 0 < alpha < 1) or events < 0:
+        raise ValueError("ceiling and alpha must be inside 0..1, events non-negative")
+    n = max(events + 1, ceil(log(alpha) / log1p(-ceiling)) - 1)
     while exact_upper(events, n, alpha) >= ceiling:
         n += 1
     return n
@@ -1069,7 +1076,7 @@ def confirmation_load(
 - [ ] **Step 4: Run the test to verify it passes**
 
 Run: `python -m pytest -q tests/test_worker_bounds.py`
-Expected: PASS, `9 passed`
+Expected: PASS, `10 passed`
 
 - [ ] **Step 5: Commit**
 
@@ -2115,7 +2122,7 @@ git commit -m "test(worker): check the delegation fixtures against each other"
 - [ ] **Step 1: Check the whole package and its style**
 
 Run: `python -m pytest -q tests/test_worker_triage.py tests/test_worker_replay.py tests/test_worker_recovery.py tests/test_worker_credit.py tests/test_worker_bounds.py tests/test_worker_splits.py tests/test_worker_junit.py tests/test_worker_screen.py tests/test_worker_contract.py tests/test_worker_fixtures.py`
-Expected: PASS, `75 passed`
+Expected: PASS, `76 passed`
 
 Run: `python -m ruff check omlx/worker_triage.py omlx/worker_contract.py omlx/worker_eval tests/test_worker_triage.py tests/test_worker_replay.py tests/test_worker_recovery.py tests/test_worker_credit.py tests/test_worker_bounds.py tests/test_worker_splits.py tests/test_worker_junit.py tests/test_worker_screen.py tests/test_worker_contract.py tests/test_worker_fixtures.py`
 Expected: `All checks passed!`
@@ -2187,7 +2194,7 @@ git commit -m "docs(worker): record the offline value screen decision"
 
 WP1 is complete when all of the following hold:
 
-1. The 75 offline tests and the ruff check in Task 11 Step 1 pass on the committed tree.
+1. The 76 offline tests and the ruff check in Task 11 Step 1 pass on the committed tree.
 2. The ADR records a verdict from real runner outcomes. A verdict from synthetic controls alone does not close WP1.
 3. For `stop` or `inconclusive`, no later package starts. For `candidate`, the next action is a review that settles findings 2–7 above, then a WP2 plan in this format.
 
