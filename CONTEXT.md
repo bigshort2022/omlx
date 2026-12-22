@@ -36,3 +36,5 @@ _Avoid_: Idle GPU
 **Semantic coverage**: The portion of the authorized question established by evidence. Only a contract permitting partial coverage can accept a complete answer with unresolved parts.
 
 **Recovered frontier capacity**: The reduction in frontier-model consumption compared with a named matched workflow after including routing, review, retrieval and redo. Incremental recovery compares against the same preparation and rules without local inference.
+
+**Local work ceiling**: The share of answer-required arrivals that the frozen rules leave unresolved. Verified local work cannot exceed it, because a rule resolution earns no model credit.
