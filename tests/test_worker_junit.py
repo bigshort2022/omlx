@@ -20,7 +20,8 @@ NAMES = (
     "test_fail_then_teardown",
     "test_rows",
 )
-RUN = """<testsuites><testsuite name="pytest" tests="8" failures="5" errors="2">
+RUN = """<?xml version="1.0" encoding="utf-8"?>
+<testsuites><testsuite name="pytest" tests="8" failures="5" errors="2">
 <testcase classname="test_shapes" name="test_bare_assert">
   <failure message="assert 3 == 2">trace</failure></testcase>
 <testcase classname="test_shapes" name="test_message_assert">
@@ -124,6 +125,20 @@ def test_every_failure_child_of_one_case_votes():
     )
     (arrival,) = arrivals_from_junit(xml)
     assert diagnostics(arrival) == ["AssertionError", "TimeoutError"]
+
+
+def test_the_subtests_roll_up_line_does_not_vote():
+    xml = (
+        '<testsuite><testcase classname="t" name="subtests">'
+        '<failure message="assert 0 == 1"/><failure message="assert 2 == 1"/>'
+        '<failure message="contains 2 failed subtests"/></testcase></testsuite>'
+    )
+    (arrival,) = arrivals_from_junit(xml)
+    assert diagnostics(arrival) == ["AssertionError", "AssertionError"]
+    assert classify_by_rules(arrival["events"], test=arrival["test"], rules=RULES) == (
+        "assertion"
+    )
+    assert diagnostic_of("contains 1 failed subtest") == "contains 1 failed subtest"
 
 
 def test_the_same_name_in_two_classes_is_two_tests():
