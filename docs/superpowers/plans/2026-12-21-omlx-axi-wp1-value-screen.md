@@ -23,12 +23,13 @@ The 2026-12-18 plan stated the M0 value gate (Task 1A) but could not run it repr
 
 This plan fixes those four defects and adds one decision rule the original lacks: **verified local work cannot exceed the share of arrivals that rules leave unresolved.** Rule resolutions earn no model credit, so if the frozen rules abstain on fewer than 25% of real failures the class cannot pass, and no inference is needed to know it.
 
-### Align with the three-process design before Tasks 5, 9 and 10
+### How the tasks follow the three-process design
 
-Tasks 0–4 hold as written. Apply these changes in the same commit as the task they affect, before executing it:
+Tasks 1–4 and 6–8 do not depend on the process layout. Task 0 and Tasks 5, 9 and 10 below already carry these choices:
 
-- **Task 5.** The design has no all-repeats-pass quality gate: the harm and workflow comparisons use one greedy run per task per arm, and model quality is reported, not gated. Drop `required_run_success` and `test_confirmation_tolerates_two_failed_tasks_in_149`. Size `confirmation_load` with `repeats=1`: 745 arm observations, 298 local invocations for arms B and C, 25 operator-opened hours and 5 days at the personal caps. The path harm comparison adds 298 paired runs. Set `trialPolicy.confirmationRepeats` in `economics/screen.json` to 1.
-- **Tasks 9–10 and their fixtures.** Nothing is signed and no grant exists. In `contracts/qualification.json` replace `signedIdentities` with `serviceIdentities` for `operator`, `parent`, `client`, `supervisor`, `server` and `serviceAccount`, set `runtime.engine` to `VLMBatchedEngine` and replace `gateway` with `worker_dispatch` in `compatibility.R5`. In `worker_v1.json` rename `scenario.grantScope` to `scenario.dispatchScope` without `maxUses`; a spent dispatch record is single-use by construction. In `contracts/triage.json` set `rejectedEffects` to `{"dispatches": 0, "inferenceStarts": 0}`. Update Task 9's role list, gap names and expected counts and Task 10's cross-checks to match.
+- **Task 0.** The fixtures are aligned before any code reads them: `serviceIdentities`, `dispatchScope` without `maxUses`, `rejectedEffects` of `{"dispatches": 0, "inferenceStarts": 0}`, `runtime.engine` of `VLMBatchedEngine`, `worker_dispatch` in `compatibility.R5`, and `trialPolicy.confirmationRepeats` of 1.
+- **Task 5.** The design has no all-repeats-pass quality gate: the harm and workflow comparisons use one greedy run per task per arm, and model quality is reported, not gated. `confirmation_load` is therefore sized with `repeats=1`: 745 arm observations, 298 local invocations for arms B and C, 25 operator-opened hours and 5 days at the personal caps. The path harm comparison adds 298 paired runs.
+- **Tasks 9–10.** Nothing is signed and no grant exists. A qualification record names six service identities: `operator`, `parent`, `client`, `supervisor`, `server` and `serviceAccount`. A spent dispatch record is single-use by construction.
 
 ### What this plan replaces
 
@@ -101,6 +102,63 @@ Expected: `ok`
 ```sh
 git add tests/fixtures/worker_v1.json tests/fixtures/worker
 git commit -m "test(worker): add synthetic delegation fixtures"
+```
+
+- [ ] **Step 3: Align the fixtures with the three-process design**
+
+Each replacement must match exactly once. The script changes no other byte, which matters because Task 8 pins the digest of `economics/screen.json`.
+
+```sh
+python - <<'EOF'
+from pathlib import Path
+
+root = Path("tests/fixtures")
+edits = {
+    "worker/economics/screen.json": [
+        ('"confirmationRepeats": 3', '"confirmationRepeats": 1'),
+    ],
+    "worker/contracts/triage.json": [
+        (
+            '"rejectedEffects": {"grants": 0, "launches": 0, "inferenceStarts": 0}',
+            '"rejectedEffects": {"dispatches": 0, "inferenceStarts": 0}',
+        ),
+    ],
+    "worker/contracts/qualification.json": [
+        (
+            '"signedIdentities": {"operator": null, "parent": null, "worker": null, '
+            '"supervisor": null, "gateway": null, "server": null}',
+            '"serviceIdentities": {"operator": null, "parent": null, "client": null, '
+            '"supervisor": null, "server": null, "serviceAccount": null}',
+        ),
+        ('"engine": "BatchedEngine"', '"engine": "VLMBatchedEngine"'),
+        (
+            '"interfaces": ["server", "gateway", "worker_supervisor"]',
+            '"interfaces": ["server", "worker_dispatch", "worker_supervisor"]',
+        ),
+    ],
+    "worker_v1.json": [
+        ('"grantScope": {', '"dispatchScope": {'),
+        (', "maxUses": 1', ""),
+    ],
+}
+for name, pairs in edits.items():
+    path = root / name
+    text = path.read_text()
+    for old, new in pairs:
+        assert text.count(old) == 1, (name, old)
+        text = text.replace(old, new)
+    path.write_text(text)
+EOF
+shasum -a 256 tests/fixtures/worker/economics/screen.json
+```
+
+Expected: `203f475a99151516e5fd04d025473d347d27505d1b0e10f53597c2cf58e263ab  tests/fixtures/worker/economics/screen.json`
+
+- [ ] **Step 4: Commit the aligned fixtures**
+
+```sh
+git add tests/fixtures/worker_v1.json tests/fixtures/worker
+git commit -m "test(worker): align delegation fixtures with the three-process design"
 ```
 
 ## Task 1: Classify with frozen rules only
@@ -844,7 +902,7 @@ git commit -m "feat(worker): credit arrivals once and rate the checker"
 
 ## Task 5: Bound the confirmation study
 
-These numbers decide whether general production (T2) is reachable at all. With three runs per task and all three required to pass, 149 tasks tolerate 2 failures, which needs about 99.55% per-run success. One observed harm raises the minimum from 149 groups to 236. At the personal caps of 12 invocations an hour and 60 a day, the 894 local invocations of arms B and C take at least 75 operator-opened hours across 15 days. The checker separately needs 299 accepted findings with none incorrect, 299 incorrect proposals with none accepted and 59 correct proposals all accepted.
+These numbers decide whether general production (T2) is reachable at all. The harm comparison uses one greedy run per task per arm, so 149 independent groups with no observed harm is the minimum, and one observed harm raises it to 236. At the personal caps of 12 invocations an hour and 60 a day, the 298 local invocations of arms B and C take at least 25 operator-opened hours across 5 days; the path harm comparison adds 298 paired runs. Model quality is reported with a Wilson interval, not gated. The checker separately needs 299 accepted findings with none incorrect, 299 incorrect proposals with none accepted and 59 correct proposals all accepted.
 
 **Files:**
 - Create: `omlx/worker_eval/bounds.py`
@@ -863,12 +921,10 @@ from omlx.worker_eval.bounds import (
     exact_lower,
     exact_upper,
     min_n,
-    min_successes,
-    required_run_success,
     wilson_lower,
 )
 
-SIZES = {"groups": 149, "repeats": 3, "arms": 5, "local_arms": 2}
+SIZES = {"groups": 149, "repeats": 1, "arms": 5, "local_arms": 2}
 
 
 def test_zero_event_minimums_match_the_design():
@@ -902,14 +958,6 @@ def test_wilson_lower_matches_the_design_example():
     assert wilson_lower(0, 21) == 0.0
 
 
-def test_confirmation_tolerates_two_failed_tasks_in_149():
-    assert min_successes(149, 0.95) == 147
-    assert min_successes(10, 0.95) is None
-    assert min_successes(0, 0.95) is None
-    assert wilson_lower(146, 149) < 0.95 <= wilson_lower(147, 149)
-    assert required_run_success(149, 0.95, repeats=3) == pytest.approx(0.9955, abs=1e-4)
-
-
 def test_correct_acceptance_needs_59_proposals_all_accepted():
     assert exact_lower(59, 59) >= 0.95 > exact_lower(58, 58)
 
@@ -926,7 +974,6 @@ def test_out_of_range_inputs_are_errors_not_bounds():
         lambda: min_n(1.0),
         lambda: min_n(0.02, events=-1),
         lambda: min_n(0.02, alpha=1),
-        lambda: required_run_success(149, 0.95, repeats=0),
         lambda: confirmation_load(**SIZES, per_hour=0, per_day=60),
         lambda: confirmation_load(**SIZES, per_hour=12, per_day=0),
         lambda: confirmation_load(**(SIZES | {"groups": -1}), per_hour=12, per_day=60),
@@ -937,18 +984,18 @@ def test_out_of_range_inputs_are_errors_not_bounds():
 
 def test_confirmation_load_under_the_personal_caps():
     assert confirmation_load(**SIZES, per_hour=12, per_day=60) == {
-        "armObservations": 2235,
-        "maxLocalInvocations": 894,
-        "minOperatorHours": 75,
-        "minDays": 15,
+        "armObservations": 745,
+        "maxLocalInvocations": 298,
+        "minOperatorHours": 25,
+        "minDays": 5,
     }
 
 
 def test_confirmation_load_rounds_up_and_honors_the_tighter_cap():
-    assert confirmation_load(**SIZES, per_hour=6, per_day=60)["minOperatorHours"] == 149
-    assert confirmation_load(**SIZES, per_hour=1, per_day=60)["minDays"] == 38
-    assert confirmation_load(**SIZES, per_hour=12, per_day=24)["minDays"] == 38
-    assert confirmation_load(**SIZES, per_hour=12, per_day=6)["minDays"] == 149
+    assert confirmation_load(**SIZES, per_hour=2, per_day=60)["minOperatorHours"] == 149
+    assert confirmation_load(**SIZES, per_hour=1, per_day=60)["minDays"] == 13
+    assert confirmation_load(**SIZES, per_hour=12, per_day=24)["minDays"] == 13
+    assert confirmation_load(**SIZES, per_hour=12, per_day=2)["minDays"] == 149
 ```
 
 - [ ] **Step 2: Run the test to verify it fails**
@@ -1041,24 +1088,6 @@ def min_n(ceiling: float, events: int = 0, alpha: float = 0.05) -> int:
     return n
 
 
-def min_successes(n: int, floor: float) -> int | None:
-    """Fewest successes of ``n`` whose Wilson lower bound reaches ``floor``."""
-    if n <= 0:
-        return None
-    for successes in range(n + 1):
-        if wilson_lower(successes, n) >= floor:
-            return successes
-    return None
-
-
-def required_run_success(n: int, floor: float, *, repeats: int) -> float | None:
-    """Per-run success an all-repeats-pass endpoint needs, for independent runs."""
-    if repeats <= 0:
-        raise ValueError("repeats must be positive")
-    needed = min_successes(n, floor)
-    return None if needed is None else (needed / n) ** (1 / repeats)
-
-
 def confirmation_load(
     *, groups: int, repeats: int, arms: int, local_arms: int, per_hour: int, per_day: int
 ) -> dict:
@@ -1078,7 +1107,7 @@ def confirmation_load(
 - [ ] **Step 4: Run the test to verify it passes**
 
 Run: `python -m pytest -q tests/test_worker_bounds.py`
-Expected: PASS, `10 passed`
+Expected: PASS, `9 passed`
 
 - [ ] **Step 5: Commit**
 
@@ -1985,7 +2014,7 @@ FROZEN_SHA256 = {
     "manifest.json": "973ec90c502019e89ff185b13260bc31f61ec691c42329828aba0067b3e78c69",
     "oracles.json": "39ccb62002a746ae023eaf0a800f76cacc1bd64ac9f75abf6c1fc5660cc9bc4e",
     "economics/screen.json": (
-        "3228037dfa5ac018c6a0959b1895d0dba98e8a4e1a7539792ea9758ad384e2f0"
+        "203f475a99151516e5fd04d025473d347d27505d1b0e10f53597c2cf58e263ab"
     ),
 }
 FLOORS = {"total": 20, "incremental": 10, "verifiedWork": 25}
@@ -2273,7 +2302,7 @@ def test_a_missing_field_is_refused():
 
 def test_the_inference_cutoff_leaves_room_to_check_and_deliver():
     cutoff = inference_cutoff_ms(APPROVED, BINDINGS)
-    assert cutoff == 27_000 == WIRE["scenario"]["grantScope"]["startBefore"]
+    assert cutoff == 27_000 == WIRE["scenario"]["dispatchScope"]["startBefore"]
     assert inference_cutoff_ms(APPROVED | {"deadlineMs": 3_000}, BINDINGS) is None
 
 
@@ -2281,14 +2310,14 @@ def test_the_negative_record_cannot_qualify():
     gaps = qualification_gaps(RECORD)
     assert gaps[:2] == ["synthetic", "not_qualified"]
     assert len(gaps) == 18
-    assert {"unsigned:worker", "no_evidence:R6", "unset:expiresAt"} <= set(gaps)
-    assert len(qualification_gaps({"signedIdentities": None})) == 18
+    assert {"unidentified:client", "no_evidence:R6", "unset:expiresAt"} <= set(gaps)
+    assert len(qualification_gaps({"serviceIdentities": None})) == 18
 
 
 def test_a_filled_record_has_no_gaps():
     record = copy.deepcopy(RECORD)
     record.update(synthetic=False, qualified=True, reviewedAt="r", expiresAt="e")
-    record["signedIdentities"] = dict.fromkeys(record["signedIdentities"], "id")
+    record["serviceIdentities"] = dict.fromkeys(record["serviceIdentities"], "id")
     for entry in record["compatibility"].values():
         entry["evidence"] = ["run-1"]
     record["revisions"]["reconciled"] = "sha"
@@ -2336,7 +2365,7 @@ FIXED = {
     "allowPersistence": False,
     "allowRemoteExecution": False,
 }
-ROLES = ("operator", "parent", "worker", "supervisor", "gateway", "server")
+ROLES = ("operator", "parent", "client", "supervisor", "server", "serviceAccount")
 GROUPS = ("R1", "R2", "R3", "R4", "R5", "R6")
 
 
@@ -2399,8 +2428,8 @@ def qualification_gaps(record: Mapping) -> list[str]:
         gaps.append("synthetic")
     if record.get("qualified") is not True:
         gaps.append("not_qualified")
-    identities = record.get("signedIdentities") or {}
-    gaps += [f"unsigned:{role}" for role in ROLES if not identities.get(role)]
+    identities = record.get("serviceIdentities") or {}
+    gaps += [f"unidentified:{role}" for role in ROLES if not identities.get(role)]
     evidence = record.get("compatibility") or {}
     gaps += [
         f"no_evidence:{group}"
@@ -2457,7 +2486,7 @@ CASE_KEYS = {"group", "stratum", "test", "events", "padAt"}
 def wire_violations(corpus):
     problems = []
     scenario = corpus["scenario"]
-    scope = scenario["grantScope"]
+    scope = scenario["dispatchScope"]
     cutoff = (
         scenario["finalDeadline"]
         - scenario["verificationReserve"]
@@ -2521,7 +2550,7 @@ def test_the_check_detects_a_retryable_unknown_and_a_started_refusal():
 
 def test_the_check_detects_a_moved_start_cutoff():
     broken = copy.deepcopy(WIRE)
-    broken["scenario"]["grantScope"]["startBefore"] += 1
+    broken["scenario"]["dispatchScope"]["startBefore"] += 1
     assert wire_violations(broken) == ["start_cutoff"]
 
 
@@ -2559,14 +2588,14 @@ def test_the_screen_pins_the_design_floors_and_sample_sizes():
     }
     assert policy["minZeroHarmGroupsPerComparison"] == 149
     assert policy["minZeroEscapeIncorrectProposals"] == 299
-    assert policy["confirmationRepeats"] == 3
+    assert policy["confirmationRepeats"] == 1
     assert (policy["developmentTasks"], policy["minHeldOutTasks"]) == (30, 10)
 
 
 def test_contract_record_and_wire_scenario_describe_one_configuration():
     contract = TRIAGE["contract"]
     profile = TRIAGE["bindings"][contract["executionProfile"]]
-    scope = WIRE["scenario"]["grantScope"]
+    scope = WIRE["scenario"]["dispatchScope"]
     for key in ("taskClass", "taskVersion", "verificationPolicy"):
         assert RECORD[key] == contract[key]
     assert RECORD["profile"] == contract["executionProfile"]
@@ -2580,13 +2609,33 @@ def test_contract_record_and_wire_scenario_describe_one_configuration():
     assert WIRE["scenario"]["finalDeadline"] == contract["deadlineMs"]
     assert scope["variant"] == RECORD["runtime"]["variant"] == profile["variant"]
     assert RECORD["runtime"]["template"] == profile["template"]
-    assert TRIAGE["rejectedEffects"] == {"grants": 0, "launches": 0, "inferenceStarts": 0}
+    assert TRIAGE["rejectedEffects"] == {"dispatches": 0, "inferenceStarts": 0}
+
+
+def test_the_fixtures_describe_the_three_process_path():
+    assert "maxUses" not in WIRE["scenario"]["dispatchScope"]
+    assert "grantScope" not in WIRE["scenario"]
+    assert set(RECORD["serviceIdentities"]) == {
+        "operator",
+        "parent",
+        "client",
+        "supervisor",
+        "server",
+        "serviceAccount",
+    }
+    assert "signedIdentities" not in RECORD
+    assert RECORD["runtime"]["engine"] == "VLMBatchedEngine"
+    assert RECORD["compatibility"]["R5"]["interfaces"] == [
+        "server",
+        "worker_dispatch",
+        "worker_supervisor",
+    ]
 ```
 
 - [ ] **Step 2: Run the test**
 
 Run: `python -m pytest -q tests/test_worker_fixtures.py`
-Expected: PASS, `7 passed`
+Expected: PASS, `8 passed`
 
 - [ ] **Step 3: Commit**
 
