@@ -1841,6 +1841,19 @@ def test_labels_cover_exactly_the_manifest_groups_and_stay_out_of_it():
     assert MANIFEST["permissions"] == "offline-only"
 
 
+def test_the_rules_declare_what_the_classifier_assumes():
+    rules = MANIFEST["rules"]
+    assert rules["fieldOrder"] == ["test", "state", "diagnostic"]
+    assert rules["requireSingleKnownCategory"] is True
+    for case in MANIFEST["classification"]:
+        voters = [
+            event
+            for event in case["events"]
+            if event[0] == case["test"] and event[1] == rules["state"]
+        ]
+        assert voters, case["group"]
+
+
 def test_contract_record_and_wire_scenario_describe_one_configuration():
     contract = TRIAGE["contract"]
     profile = TRIAGE["bindings"][contract["executionProfile"]]
@@ -1864,7 +1877,7 @@ def test_contract_record_and_wire_scenario_describe_one_configuration():
 - [ ] **Step 2: Run the test**
 
 Run: `python -m pytest -q tests/test_worker_fixtures.py`
-Expected: PASS, `5 passed`
+Expected: PASS, `6 passed`
 
 - [ ] **Step 3: Commit**
 
@@ -1883,7 +1896,7 @@ git commit -m "test(worker): check the delegation fixtures against each other"
 - [ ] **Step 1: Check the whole package and its style**
 
 Run: `python -m pytest -q tests/test_worker_triage.py tests/test_worker_replay.py tests/test_worker_recovery.py tests/test_worker_credit.py tests/test_worker_bounds.py tests/test_worker_splits.py tests/test_worker_junit.py tests/test_worker_screen.py tests/test_worker_contract.py tests/test_worker_fixtures.py`
-Expected: PASS, `65 passed`
+Expected: PASS, `66 passed`
 
 Run: `python -m ruff check omlx/worker_triage.py omlx/worker_contract.py omlx/worker_eval tests/test_worker_triage.py tests/test_worker_replay.py tests/test_worker_recovery.py tests/test_worker_credit.py tests/test_worker_bounds.py tests/test_worker_splits.py tests/test_worker_junit.py tests/test_worker_screen.py tests/test_worker_contract.py tests/test_worker_fixtures.py`
 Expected: `All checks passed!`
@@ -1955,7 +1968,7 @@ git commit -m "docs(worker): record the offline value screen decision"
 
 WP1 is complete when all of the following hold:
 
-1. The 65 offline tests and the ruff check in Task 11 Step 1 pass on the committed tree.
+1. The 66 offline tests and the ruff check in Task 11 Step 1 pass on the committed tree.
 2. The ADR records a verdict from real runner outcomes. A verdict from synthetic controls alone does not close WP1.
 3. For `stop` or `inconclusive`, no later package starts. For `candidate`, the next action is a review that settles the maintainer decision and findings 2–7 above, then a WP2 plan in this format.
 
