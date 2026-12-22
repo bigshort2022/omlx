@@ -246,6 +246,20 @@ def test_output_never_contains_runner_payload(capsys, tmp_path):
         assert "hunter2" not in printed
 
 
+def test_each_fixture_is_read_once_so_hashed_and_parsed_bytes_match(capsys, monkeypatch):
+    reads = []
+    for method in ("read_bytes", "read_text"):
+        original = getattr(Path, method)
+
+        def counted(self, *args, _original=original, **kwargs):
+            reads.append(self.name)
+            return _original(self, *args, **kwargs)
+
+        monkeypatch.setattr(Path, method, counted)
+    assert run(capsys, FIXTURES)[0] == 0
+    assert sorted(reads) == ["manifest.json", "oracles.json", "screen.json"]
+
+
 def test_altered_controls_or_floors_invalidate_the_screen(capsys, tmp_path):
     def wrong_expectation(data):
         data["controls"][0]["expectedOptimisticB"] = 1
