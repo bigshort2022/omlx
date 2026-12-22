@@ -1627,7 +1627,9 @@ git commit -m "feat(worker): read runner outcomes from JUnit output"
 | `inconclusive` | Evidence is missing. This is the result on synthetic data alone | 0 |
 | `candidate` | Observed runner outcomes and a measured population from an approved source clear every floor in the most favorable case. This permits a WP2 review, never execution | 0 |
 
-The expected control replay, the control set with its recorded misses and the three floors are constants in the command. Editing the fixtures cannot move them; it can only make the screen `invalid`. A population alone can `stop` but cannot pass.
+The command pins the SHA-256 of `manifest.json`, `oracles.json` and `economics/screen.json`, and holds the expected control replay, the recorded misses and the three floors as constants. A fixture edit of any kind makes the screen `invalid` until the digest is updated in a reviewed change. A population alone can `stop` but cannot pass.
+
+These checks guard against drift, mistakes and inconsistent inputs. They do not defend against someone who deliberately edits the command itself; the operator who runs the screen controls the checkout.
 
 The screen bounds the opportunity. It does not score rule accuracy on real outcomes: those resolutions are counted as `rulesResolvedUnverified` until an independent label exists.
 
@@ -1750,6 +1752,22 @@ def test_the_same_failure_in_two_runs_is_one_arrival(capsys, tmp_path):
     assert (out["observed"]["arrivals"], out["observed"]["repeatsDropped"]) == (2, 2)
 
 
+def test_reordered_failure_children_are_the_same_failure(capsys, tmp_path):
+    def report(name, first, second):
+        path = tmp_path / name
+        path.write_text(
+            '<testsuite><testcase classname="t" name="x">'
+            f'<failure message="{first}"/><failure message="{second}"/>'
+            "</testcase></testsuite>"
+        )
+        return path
+
+    one = report("one.xml", "AssertionError: a", "TimeoutError: b")
+    two = report("two.xml", "TimeoutError: b", "AssertionError: a")
+    _, out = run(capsys, FIXTURES, "--junit", one, "--junit", two)
+    assert (out["observed"]["arrivals"], out["observed"]["repeatsDropped"]) == (1, 1)
+
+
 def test_a_run_without_failures_is_inconclusive_even_with_a_population(capsys, tmp_path):
     green = tmp_path / "green.xml"
     green.write_text('<testsuite><testcase classname="t" name="ok"/></testsuite>')
@@ -1789,6 +1807,17 @@ def test_numbers_that_cannot_be_true_cannot_decide(capsys, tmp_path):
     ):
         got = decided(capsys, FIXTURES, "--population", population(tmp_path, **changes))
         assert got == ("inconclusive", [reason]), changes
+
+
+def test_population_decimals_are_read_exactly(capsys, tmp_path):
+    text = json.dumps(POPULATION).replace(
+        '"maxAvoidable": 10000', '"maxAvoidable": 80000.000000000001'
+    )
+    assert "80000.000000000001" in text
+    path = tmp_path / "population.json"
+    path.write_text(text)
+    got = decided(capsys, FIXTURES, "--population", path)
+    assert got == ("inconclusive", ["impossible:maxAvoidable"])
 
 
 def test_only_the_approved_measured_source_can_decide(capsys, tmp_path):
@@ -1862,17 +1891,29 @@ def test_altered_controls_or_floors_invalidate_the_screen(capsys, tmp_path):
     def renamed_control(data):
         data["controls"][0]["id"] = "secret_text"
 
+    def other_rules_with_the_same_totals(data):
+        matches = data["rules"]["exactMatches"]
+        del matches["TimeoutError"]
+        matches["expected three rows, got two"] = "assertion"
+        matches["wait exceeded five seconds"] = "timeout"
+
+    def reformatted(data):
+        pass
+
     economics, manifest = "economics/screen.json", "manifest.json"
-    for name, change, reasons in (
+    for name, change, further in (
         (economics, wrong_expectation, ["control_mismatch:rules-dominate"]),
         (manifest, wrong_rule, ["rules_wrong_on_controls", "control_replay_changed"]),
         (manifest, no_rules, ["control_replay_changed"]),
         (economics, no_controls, ["control_set_changed"]),
         (economics, lower_floor, ["floors_changed"]),
         (economics, renamed_control, ["control_set_changed"]),
+        (manifest, other_rules_with_the_same_totals, []),
+        ("oracles.json", reformatted, []),
     ):
         code, out = run(capsys, edited_fixtures(tmp_path, name, change))
-        assert (code, out["verdict"], out["reasons"]) == (1, "invalid", reasons)
+        expected = (1, "invalid", ["fixtures_changed", *further])
+        assert (code, out["verdict"], out["reasons"]) == expected, change.__name__
 ```
 
 - [ ] **Step 2: Run the test to verify it fails**
@@ -1897,8 +1938,10 @@ authorizes work.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import sys
+from fractions import Fraction
 from pathlib import Path
 
 from omlx.worker_eval.junit import arrivals_from_junit
@@ -1907,7 +1950,14 @@ from omlx.worker_eval.replay import replay_manifest, summarize
 from omlx.worker_eval.splits import live_trial_blockers
 from omlx.worker_triage import classify_by_rules
 
-# Frozen here so that editing a fixture cannot move a floor or a control.
+# Frozen here so that editing a fixture cannot move a rule, a floor or a control.
+FROZEN_SHA256 = {
+    "manifest.json": "973ec90c502019e89ff185b13260bc31f61ec691c42329828aba0067b3e78c69",
+    "oracles.json": "39ccb62002a746ae023eaf0a800f76cacc1bd64ac9f75abf6c1fc5660cc9bc4e",
+    "economics/screen.json": (
+        "3228037dfa5ac018c6a0959b1895d0dba98e8a4e1a7539792ea9758ad384e2f0"
+    ),
+}
 FLOORS = {"total": 20, "incremental": 10, "verifiedWork": 25}
 CONTROL_REPLAY = {"arrivals": 15, "resolved": 9, "wrong": 0, "abstained": 6}
 CONTROL_MISSES = {
@@ -1922,6 +1972,24 @@ COUNT_FIELDS = ("answerRequired", "maxCredited")
 
 def _load(path: Path):
     return json.loads(path.read_text())
+
+
+def _refuse_constant(name: str):
+    raise ValueError(f"{name} is not a number")
+
+
+def _load_population(path: Path):
+    """Read decimals exactly; refuse NaN and Infinity."""
+    return json.loads(
+        path.read_text(), parse_float=Fraction, parse_constant=_refuse_constant
+    )
+
+
+def _fixtures_changed(fixtures: Path) -> bool:
+    return any(
+        hashlib.sha256((fixtures / name).read_bytes()).hexdigest() != digest
+        for name, digest in FROZEN_SHA256.items()
+    )
 
 
 def _percent(share):
@@ -1965,7 +2033,8 @@ def _observe(junit_paths, rules) -> dict:
     for path in junit_paths:
         for arrival in arrivals_from_junit(path.read_text()):
             seen += 1
-            key = (arrival["test"], tuple(event[2] for event in arrival["events"]))
+            votes = sorted(event[2] for event in arrival["events"])
+            key = (arrival["test"], tuple(votes))
             unique.setdefault(key, arrival)
     abstained = sum(
         classify_by_rules(item["events"], test=item["test"], rules=rules) is None
@@ -1985,7 +2054,7 @@ def _field_problems(population) -> list[str]:
     problems = []
     for name in POPULATION_FIELDS:
         value = population.get(name)
-        kind = int if name in COUNT_FIELDS else int | float
+        kind = int if name in COUNT_FIELDS else int | Fraction
         if value is None:
             problems.append(f"unavailable:{name}")
         elif isinstance(value, bool) or not isinstance(value, kind):
@@ -2021,11 +2090,12 @@ def _decide_population(population, observed) -> tuple[str, list[str]]:
 
 def run_screen(fixtures: Path, junit_paths=(), population_path=None) -> dict:
     manifest = _load(fixtures / "manifest.json")
-    truth = _load(fixtures / manifest["oracle"])["classification"]
+    truth = _load(fixtures / "oracles.json")["classification"]
     economics = _load(fixtures / "economics" / "screen.json")
-    population = None if population_path is None else _load(population_path)
+    population = None if population_path is None else _load_population(population_path)
 
-    controls, invalid = _replay_controls(manifest, truth, economics)
+    controls, problems = _replay_controls(manifest, truth, economics)
+    invalid = ["fixtures_changed"] * _fixtures_changed(fixtures) + problems
     controls["localWorkCeilingPercent"] = _percent(controls.pop("localWorkCeiling"))
     observed = _observe(junit_paths, manifest["rules"]) if junit_paths else None
 
@@ -2078,7 +2148,7 @@ if __name__ == "__main__":
 - [ ] **Step 4: Run the test to verify it passes**
 
 Run: `python -m pytest -q tests/test_worker_screen.py`
-Expected: PASS, `17 passed`
+Expected: PASS, `19 passed`
 
 - [ ] **Step 5: Run the command on the synthetic controls**
 
@@ -2495,7 +2565,7 @@ git commit -m "test(worker): check the delegation fixtures against each other"
 - [ ] **Step 1: Check the whole package and its style**
 
 Run: `python -m pytest -q tests/test_worker_triage.py tests/test_worker_replay.py tests/test_worker_recovery.py tests/test_worker_credit.py tests/test_worker_bounds.py tests/test_worker_splits.py tests/test_worker_junit.py tests/test_worker_screen.py tests/test_worker_contract.py tests/test_worker_fixtures.py`
-Expected: PASS, `94 passed`
+Expected: PASS, `96 passed`
 
 Run: `python -m ruff check omlx/worker_triage.py omlx/worker_contract.py omlx/worker_eval tests/test_worker_triage.py tests/test_worker_replay.py tests/test_worker_recovery.py tests/test_worker_credit.py tests/test_worker_bounds.py tests/test_worker_splits.py tests/test_worker_junit.py tests/test_worker_screen.py tests/test_worker_contract.py tests/test_worker_fixtures.py`
 Expected: `All checks passed!`
@@ -2567,7 +2637,7 @@ git commit -m "docs(worker): record the offline value screen decision"
 
 WP1 is complete when all of the following hold:
 
-1. The 94 offline tests and the ruff check in Task 11 Step 1 pass on the committed tree.
+1. The 96 offline tests and the ruff check in Task 11 Step 1 pass on the committed tree.
 2. The ADR records a verdict from real runner outcomes. A verdict from synthetic controls alone does not close WP1.
 3. For `stop` or `inconclusive`, no later package starts. For `candidate`, the next action is a review that settles findings 2–7 above, then a WP2 plan in this format.
 
