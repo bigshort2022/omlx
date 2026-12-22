@@ -110,8 +110,20 @@ def test_setup_and_teardown_wrappers_name_the_exception():
     assert diagnostic_of('failed on teardown with "assert 1 == 2"') == "AssertionError"
 
 
-def test_free_text_before_a_colon_is_kept_whole():
+def test_free_text_is_kept_whole_and_a_wrapper_must_be_the_whole_message():
     assert diagnostic_of("got 1.5 rows: expected 2") == "got 1.5 rows"
+    assert diagnostic_of("collection failure") == "collection failure"
+    assert diagnostic_of('ValueError: failed on setup with "TimeoutError"') == "ValueError"
+
+
+def test_every_failure_child_of_one_case_votes():
+    xml = (
+        '<testsuite><testcase classname="t" name="subtests">'
+        '<failure message="AssertionError: 0 != 1"/>'
+        '<failure message="TimeoutError: slow"/></testcase></testsuite>'
+    )
+    (arrival,) = arrivals_from_junit(xml)
+    assert diagnostics(arrival) == ["AssertionError", "TimeoutError"]
 
 
 def test_the_same_name_in_two_classes_is_two_tests():
