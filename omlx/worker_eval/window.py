@@ -1,0 +1,78 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Local storage shared by the WP1 operator and the opted-in runner."""
+
+import fcntl
+import json
+import os
+import stat
+from contextlib import contextmanager
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from tempfile import NamedTemporaryFile
+
+NAMES = ("omlx", "pmqtu")
+
+
+def private(path: Path) -> Path:
+    """Require a real, owner-only directory, not a redirected report location."""
+    info = path.lstat()
+    if (
+        not stat.S_ISDIR(info.st_mode)
+        or info.st_uid != os.getuid()
+        or info.st_mode & 0o077
+    ):
+        raise PermissionError("unsafe collection directory")
+    return path
+
+
+def windows() -> Path:
+    """Return the operator's private window store."""
+    return private(private(Path.home() / "omlx-screen") / "windows")
+
+
+@contextmanager
+def locked():
+    """Serialize short store transactions, never the intervening test run."""
+    with (windows() / ".lock").open("a") as stream:
+        fcntl.flock(stream, fcntl.LOCK_EX)
+        yield
+
+
+def validate_limits(start, end, delete):
+    """Bound capture and evidence retention separately."""
+    if (
+        not start < end < delete
+        or end - start > timedelta(days=14)
+        or delete - start > timedelta(days=30)
+    ):
+        raise ValueError("invalid window")
+
+
+def publish(path: Path, data: bytes) -> None:
+    """Publish a complete owner-only file in one rename."""
+    with NamedTemporaryFile(dir=path.parent, delete=False) as stream:
+        stream.write(data)
+    os.replace(stream.name, path)
+
+
+def policy(folder: Path) -> dict:
+    """Read the fixed limits for one named checkout."""
+    path = private(folder) / "window.json"
+    if path.is_symlink():
+        raise PermissionError("redirected window")
+    data = json.loads(path.read_bytes())
+    start, end, delete = (
+        datetime.fromisoformat(data[key]) for key in ("start", "end", "delete")
+    )
+    validate_limits(start, end, delete)
+    if not data["window"].startswith(folder.name + "-"):
+        raise ValueError("wrong window")
+    return data
+
+
+def phase(data: dict, now: datetime) -> str:
+    """Use a half-open collection interval with an independent deletion deadline."""
+    for key, state in (("start", "scheduled"), ("end", "active"), ("delete", "closed")):
+        if now.astimezone(UTC) < datetime.fromisoformat(data[key]):
+            return state
+    return "expired"

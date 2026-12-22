@@ -120,3 +120,13 @@ def test_a_cheaper_first_pass_loses_after_redo():
     assert cost_per_success(19, 0) is None
     assert cost_per_success(None, 9) is None
     assert cost_per_success(18.5, 9) == Fraction(37, 18)
+
+
+def test_fractional_capacity_is_exact_before_subtraction():
+    assert recovery(0.3, 0.2, 0.1)["total"] == Fraction(2, 3)
+    outcome = screen_control(
+        POPULATION | {"A": 0.9, "E": 0.8, "maxAvoidable": 0.1, "minOverhead": 0.02},
+        FLOORS,
+    )
+    assert outcome["optimisticB"] == Fraction(18, 25)
+    assert outcome["misses"] == []

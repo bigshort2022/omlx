@@ -148,6 +148,16 @@ def test_the_subtests_roll_up_line_does_not_vote():
     assert diagnostic_of("contains 1 failed subtest") == "contains 1 failed subtest"
 
 
+def test_an_explicit_error_is_not_a_subtest_summary():
+    xml = (
+        '<testsuite><testcase name="x"><failure message="assert 1 == 2"/>'
+        '<error type="TimeoutError" message="contains 1 failed subtest"/>'
+        "</testcase></testsuite>"
+    )
+    (arrival,) = arrivals_from_junit(xml)
+    assert diagnostics(arrival) == ["AssertionError", "TimeoutError"]
+
+
 def test_the_same_name_in_two_classes_is_two_tests():
     xml = (
         '<testsuite><testcase classname="tests.a" name="test_init">'
@@ -196,7 +206,12 @@ def test_a_case_outside_a_suite_is_not_a_test():
 
 
 def test_other_xml_documents_are_refused():
-    for text in ("<coverage/>", '<testsuite xmlns="urn:x"/>'):
+    for text in (
+        "<coverage/>",
+        '<testsuite xmlns="urn:x"/>',
+        '<testsuites><testsuite xmlns="urn:x"><testcase name="x">'
+        "<failure/></testcase></testsuite></testsuites>",
+    ):
         with pytest.raises(ValueError, match="not a JUnit report"):
             arrivals_from_junit(text)
 

@@ -7,8 +7,13 @@ import re
 from xml.etree import ElementTree
 
 _PHASE = re.compile(r'failed on (?:setup|teardown) with "(.*)"', re.DOTALL)
-_DOTTED = re.compile(r"[A-Za-z_][\w.]*")
+_DOTTED = re.compile(r"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*")
 _ROLLUP = re.compile(r"contains \d+ failed subtests?")
+
+
+def failure_key(arrival: dict) -> tuple[str, tuple[str, ...]]:
+    """Identify a failure independently of the order of its diagnostic children."""
+    return arrival["test"], tuple(sorted(event[2] for event in arrival["events"]))
 
 
 def arrivals_from_junit(xml_text: str) -> list[dict]:
@@ -25,7 +30,9 @@ def arrivals_from_junit(xml_text: str) -> list[dict]:
     if "<!DOCTYPE" in xml_text or "<!ENTITY" in xml_text:
         raise ValueError("document type declarations are not accepted")
     root = ElementTree.fromstring(xml_text)
-    if root.tag not in ("testsuite", "testsuites"):
+    if root.tag not in ("testsuite", "testsuites") or any(
+        node.tag.startswith("{") for node in root.iter()
+    ):
         raise ValueError("not a JUnit report")
     arrivals = []
     for suite in _suites(root):
@@ -39,7 +46,9 @@ def arrivals_from_junit(xml_text: str) -> list[dict]:
             voting = [
                 node
                 for node in found
-                if not _ROLLUP.fullmatch(node.get("message") or "")
+                if node.tag != "failure"
+                or node.get("type")
+                or not _ROLLUP.fullmatch(node.get("message") or "")
             ]
             for node in voting or found:
                 event = (test, "failed", _diagnostic(node))
@@ -65,7 +74,7 @@ def _diagnostic(node) -> str:
     """
     kind = node.get("type")
     if kind:
-        return kind.rsplit(".", 1)[-1]
+        return kind.rsplit(".", 1)[-1] if _DOTTED.fullmatch(kind) else kind
     message = node.get("message") or ""
     phase = _PHASE.fullmatch(message)
     if phase:

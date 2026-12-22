@@ -228,6 +228,14 @@ def test_only_the_approved_measured_source_can_decide(capsys, tmp_path):
         assert got == ("inconclusive", ["unapproved_source"]), source
 
 
+def test_observed_outcomes_cannot_rescue_an_unidentified_window(capsys, tmp_path):
+    argv = (FIXTURES, "--junit", junit(tmp_path, 5, 5), "--population")
+    assert decided(capsys, *argv, population(tmp_path, window=" ")) == (
+        "inconclusive",
+        ["unavailable:window"],
+    )
+
+
 def test_credited_work_cannot_exceed_the_observed_abstentions(capsys, tmp_path):
     argv = (FIXTURES, "--junit", junit(tmp_path, 1, 3), "--population")
     got = decided(capsys, *argv, population(tmp_path))

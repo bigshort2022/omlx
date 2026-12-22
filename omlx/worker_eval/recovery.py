@@ -36,9 +36,10 @@ def recovery(a, e, b) -> dict[str, Fraction | None]:
     """Total (1 - B/A), rules (1 - E/A) and incremental (1 - B/E) recovery."""
 
     def saved(base, used):
-        if base is None or used is None or used < 0:
+        if used is None or used < 0:
             return None
-        return ratio(base - used, base)
+        share = ratio(used, base)
+        return None if share is None else 1 - share
 
     return {"total": saved(a, b), "rules": saved(a, e), "incremental": saved(e, b)}
 
@@ -47,6 +48,8 @@ def optimistic_b(e, max_avoidable, min_overhead):
     """Best case for B: E less all avoidable work plus the least new overhead."""
     if None in (e, max_avoidable, min_overhead):
         return None
+    if any(isinstance(x, float) for x in (e, max_avoidable, min_overhead)):
+        return _exact(e) - _exact(max_avoidable) + _exact(min_overhead)
     return e - max_avoidable + min_overhead
 
 

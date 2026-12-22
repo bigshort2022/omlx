@@ -307,3 +307,26 @@ Run `python -m pytest -q apps/omlx-cuda-helper/tests` for the Linux helper. `tes
 Run `python -m pytest -q tests/test_worker_triage.py tests/test_worker_replay.py tests/test_worker_recovery.py tests/test_worker_credit.py tests/test_worker_bounds.py tests/test_worker_splits.py tests/test_worker_junit.py tests/test_worker_screen.py tests/test_worker_contract.py tests/test_worker_fixtures.py` for the offline delegation checks. They use only the synthetic fixtures in `tests/fixtures/worker/` and `tests/fixtures/worker_v1.json`, need no model and never open a socket.
 
 Run `python -m omlx.worker_eval.screen tests/fixtures/worker --junit RUN.xml` to count how many real failed tests the frozen rules leave unresolved. The command prints counts and a verdict only. `candidate` needs both runner outcomes and a measured population, and permits a review of the next work package; no verdict authorizes inference. The command pins the SHA-256 of `manifest.json`, `oracles.json` and `economics/screen.json`: when one of them changes on purpose, update its digest in `omlx/worker_eval/screen.py` in the same change, or the screen reports `invalid`.
+
+### Collect ordinary pytest results on macOS
+
+Use a separate approved window for each exact checkout. Include consecutive ordinary test runs OMP would have triaged, not manufactured failures. Record the parent build, checker, deadlines and inclusion policy before opening. Keep `~/omlx-screen` private and outside sync. Never commit or upload reports or counters.
+
+From the reviewed checkout, install the frozen collector once with a long-lived Python 3.11-3.13 interpreter. Open only approved roots, then register the per-user LaunchAgent:
+
+```bash
+python3.12 -S -m omlx.worker_eval.collect install
+wp1="$HOME/omlx-screen/wp1"
+"$wp1" open omlx "$PWD"
+"$wp1" open pmqtu "$HOME/PMQuantToolUniverse"
+"$wp1" schedule
+"$wp1" status
+```
+
+Use `~/omlx-screen/wp1 run omp` to opt in a session, or prefix a normal pytest command with `~/omlx-screen/wp1 run`. The plugin processes failures in memory, preserving runner-owned reports. Reduced JUnit contains opaque, window-specific failure IDs and recognized types only. Reordering diagnostics does not create a new failure. Other worktrees, isolated interpreters, disabled plugin autoload, `--collect-only` and `--pyargs` are excluded. Compare `status` with expected run counts before relying on the sample.
+
+Collection lasts up to 14 days. `open` accepts timezone-aware `--start` and `--end`. To bring an active cutoff forward, use `"$wp1" shorten omlx --confirm WINDOW_ID --end TIMESTAMP` with a future ISO timestamp including the offset. This preserves collected evidence and the original deletion deadline. At the cutoff, new runs stop. Screening occurs at the next 15-minute check while logged in, at login, or on `status`. Pending reports block a verdict.
+
+After closure use `"$wp1" usage omlx FILE` or `"$wp1" usage pmqtu FILE` with an approved JSON object. Set `source` to `approved-aggregate`, `window` to the exact ID from `status`, and supply matched frontier consumption `A`, `E`, `maxAvoidable`, `minOverhead` and integer counts `answerRequired`, `maxCredited`. Use `null` for unknowns. Do not read transcripts to fill gaps.
+
+Window data expires 28 days from opening by default (`--keep-days`, maximum 30). The next check deletes it. For early deletion use `"$wp1" purge omlx --confirm WINDOW_ID`. The agent removes itself after the last window is gone. Test capture and expiry in disposable homes with `python -m pytest -q tests/test_worker_collect.py`.

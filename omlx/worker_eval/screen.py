@@ -18,7 +18,7 @@ import sys
 from fractions import Fraction
 from pathlib import Path
 
-from omlx.worker_eval.junit import arrivals_from_junit
+from omlx.worker_eval.junit import arrivals_from_junit, failure_key
 from omlx.worker_eval.recovery import POPULATION_FIELDS, ratio, screen_control
 from omlx.worker_eval.replay import replay_manifest, summarize
 from omlx.worker_eval.splits import live_trial_blockers
@@ -65,14 +65,17 @@ def _unique_fields(pairs):
     return fields
 
 
-def _load_population(path: Path):
+def parse_population(raw: bytes) -> dict:
     """Read decimals exactly; refuse NaN, Infinity and repeated fields."""
-    return json.loads(
-        path.read_text(),
+    row = json.loads(
+        raw,
         parse_float=Fraction,
         parse_constant=_refuse_constant,
         object_pairs_hook=_unique_fields,
     )
+    if not isinstance(row, dict):
+        raise ValueError("expected a population object")
+    return row
 
 
 def _percent(share):
@@ -116,9 +119,7 @@ def _observe(junit_paths, rules) -> dict:
     for path in junit_paths:
         for arrival in arrivals_from_junit(path.read_text()):
             seen += 1
-            votes = sorted(event[2] for event in arrival["events"])
-            key = (arrival["test"], tuple(votes))
-            unique.setdefault(key, arrival)
+            unique.setdefault(failure_key(arrival), arrival)
     abstained = sum(
         classify_by_rules(item["events"], test=item["test"], rules=rules) is None
         for item in unique.values()
@@ -153,6 +154,9 @@ def _decide_population(population, observed) -> tuple[str, list[str]]:
     """
     if population.get("source") != MEASURED_SOURCE:
         return "inconclusive", ["unapproved_source"]
+    window = population.get("window")
+    if not isinstance(window, str) or not window.strip():
+        return "inconclusive", ["unavailable:window"]
     wrong, unset = _field_problems(population)
     if wrong:
         return "inconclusive", [f"impossible:{name}" for name in wrong]
@@ -183,7 +187,9 @@ def run_screen(fixtures: Path, junit_paths=(), population_path=None) -> dict:
     manifest = loaded["manifest.json"]
     truth = loaded["oracles.json"]["classification"]
     economics = loaded["economics/screen.json"]
-    population = None if population_path is None else _load_population(population_path)
+    population = (
+        None if population_path is None else parse_population(population_path.read_bytes())
+    )
 
     controls, problems = _replay_controls(manifest, truth, economics)
     invalid = ["fixtures_changed"] * changed + problems
