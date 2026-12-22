@@ -1327,7 +1327,7 @@ git commit -m "feat(worker): enforce independent groups and trial allowances"
 
 ## Task 7: Read real runner outcomes from JUnit
 
-This is the capture the archived evidence review asked for: trusted runner outcomes taken before any shell filtering. The parser reads only the runner's own `type` and `message` attributes and never the failure body.
+This is the capture the archived evidence review asked for: trusted runner outcomes taken before any shell filtering. The parser reads only the runner's own `type` and `message` attributes and never the failure body. pytest writes no `type`; the message shapes in the test below were captured from pytest 9.1.1, including a bare `assert`, a setup error, and a failure followed by a teardown error as two sibling cases.
 
 **Files:**
 - Create: `omlx/worker_eval/junit.py`
@@ -1348,28 +1348,50 @@ RULES = {
     "state": "failed",
     "exactMatches": {"AssertionError": "assertion", "TimeoutError": "timeout"},
 }
-RUN = """<testsuites><testsuite name="pytest" tests="4" failures="2" errors="1">
-<testcase classname="tests.test_math" name="test_sum">
-  <failure message="AssertionError: totals differ">trace</failure></testcase>
-<testcase classname="tests.test_io" name="test_poll">
-  <error type="builtins.TimeoutError" message="poll">trace</error></testcase>
-<testcase classname="tests.test_rows" name="test_rows">
+RUN = """<testsuites><testsuite name="pytest" tests="8" failures="5" errors="2">
+<testcase classname="test_shapes" name="test_bare_assert">
   <failure message="assert 3 == 2">trace</failure></testcase>
-<testcase classname="tests.test_ok" name="test_ok"/>
+<testcase classname="test_shapes" name="test_message_assert">
+  <failure message="AssertionError: totals differ&#10;assert 3 == 2">trace</failure>
+</testcase>
+<testcase classname="test_shapes" name="test_raised">
+  <failure message="TimeoutError: poll: gave up">trace</failure></testcase>
+<testcase classname="test_shapes" name="test_setup">
+  <error message="failed on setup with &quot;TimeoutError: setup timed out&quot;">
+  trace</error></testcase>
+<testcase classname="test_shapes" name="test_fail_then_teardown">
+  <failure message="AssertionError: assert {'a': 1} == {'a': 2}">trace</failure>
+</testcase>
+<testcase classname="test_shapes" name="test_fail_then_teardown">
+  <error message="failed on teardown with &quot;TimeoutError: late&quot;">
+  trace</error></testcase>
+<testcase classname="test_shapes" name="test_rows">
+  <failure message="expected three rows, got two">trace</failure></testcase>
+<testcase classname="test_shapes" name="test_ok"/>
 </testsuite></testsuites>"""
 
 
-def test_each_failed_case_becomes_one_arrival():
+def diagnostics(arrival):
+    return [event[2] for event in arrival["events"]]
+
+
+def test_each_failed_pytest_test_becomes_one_arrival():
     arrivals = arrivals_from_junit(RUN)
-    assert [a["test"] for a in arrivals] == [
-        "tests.test_math::test_sum",
-        "tests.test_io::test_poll",
-        "tests.test_rows::test_rows",
+    assert [a["test"].removeprefix("test_shapes::") for a in arrivals] == [
+        "test_bare_assert",
+        "test_message_assert",
+        "test_raised",
+        "test_setup",
+        "test_fail_then_teardown",
+        "test_rows",
     ]
-    assert [a["events"][0][2] for a in arrivals] == [
-        "AssertionError",
-        "TimeoutError",
-        "assert 3 == 2",
+    assert [diagnostics(a) for a in arrivals] == [
+        ["AssertionError"],
+        ["AssertionError"],
+        ["TimeoutError"],
+        ["TimeoutError"],
+        ["AssertionError", "TimeoutError"],
+        ["expected three rows, got two"],
     ]
 
 
@@ -1378,18 +1400,33 @@ def test_arrivals_feed_the_frozen_rules():
         classify_by_rules(a["events"], test=a["test"], rules=RULES)
         for a in arrivals_from_junit(RUN)
     ]
-    assert got == ["assertion", "timeout", None]
+    assert got == ["assertion", "assertion", "timeout", "timeout", None, None]
 
 
-def test_a_failure_and_a_teardown_error_on_one_test_stay_together():
+def test_sibling_cases_with_one_name_are_one_test():
     xml = (
         '<testsuite><testcase classname="t" name="x">'
-        '<failure type="AssertionError"/><error type="TimeoutError"/>'
+        '<failure message="assert 1 == 2"/></testcase>'
+        '<testcase classname="t" name="x">'
+        '<error message="failed on teardown with &quot;TimeoutError: late&quot;"/>'
         "</testcase></testsuite>"
     )
     (arrival,) = arrivals_from_junit(xml)
-    assert [event[2] for event in arrival["events"]] == ["AssertionError", "TimeoutError"]
+    assert diagnostics(arrival) == ["AssertionError", "TimeoutError"]
     assert classify_by_rules(arrival["events"], test=arrival["test"], rules=RULES) is None
+
+
+def test_a_type_attribute_wins_and_module_prefixes_are_dropped():
+    xml = (
+        '<testsuite><testcase classname="t" name="a">'
+        '<error type="builtins.TimeoutError" message="AssertionError: no"/></testcase>'
+        '<testcase classname="t" name="b">'
+        '<failure message="pkg.errors.TimeoutError: slow"/></testcase></testsuite>'
+    )
+    assert [diagnostics(a) for a in arrivals_from_junit(xml)] == [
+        ["TimeoutError"],
+        ["TimeoutError"],
+    ]
 
 
 def test_passing_and_skipped_cases_are_not_arrivals():
@@ -1401,8 +1438,9 @@ def test_passing_and_skipped_cases_are_not_arrivals():
 
 
 def test_document_type_declarations_are_refused():
-    with pytest.raises(ValueError, match="document type"):
-        arrivals_from_junit('<!DOCTYPE x [<!ENTITY a "b">]><testsuite/>')
+    for text in ("<!DOCTYPE x><testsuite/>", '<!ENTITY a "b"><testsuite/>'):
+        with pytest.raises(ValueError, match="document type"):
+            arrivals_from_junit(text)
 
 
 def test_a_nameless_case_is_refused_rather_than_merged():
@@ -1412,6 +1450,13 @@ def test_a_nameless_case_is_refused_rather_than_merged():
     )
     with pytest.raises(ValueError, match="no name"):
         arrivals_from_junit(xml)
+
+
+def test_a_failure_without_type_or_message_abstains():
+    xml = '<testsuite><testcase classname="t" name="a"><failure/></testcase></testsuite>'
+    (arrival,) = arrivals_from_junit(xml)
+    assert diagnostics(arrival) == [""]
+    assert classify_by_rules(arrival["events"], test=arrival["test"], rules=RULES) is None
 ```
 
 - [ ] **Step 2: Run the test to verify it fails**
@@ -1423,19 +1468,24 @@ Expected: FAIL with `ModuleNotFoundError: No module named 'omlx.worker_eval.juni
 
 ```python title="omlx/worker_eval/junit.py"
 # SPDX-License-Identifier: Apache-2.0
-"""Turn trusted JUnit runner output into rule events, one arrival per failure."""
+"""Turn trusted JUnit output into rule events, one arrival per failed test."""
 
 from __future__ import annotations
 
+import re
 from xml.etree import ElementTree
+
+_PHASE = re.compile(r'failed on (?:setup|teardown) with "(.*)', re.DOTALL)
+_DOTTED = re.compile(r"[A-Za-z_][\w.]*")
 
 
 def arrivals_from_junit(xml_text: str) -> list[dict]:
-    """Return one arrival per failed test case, with that test's events.
+    """Return one arrival per failed test, with that test's events.
 
-    The diagnostic is the runner's ``type`` attribute when present,
-    otherwise the text of ``message`` before its first colon. Nothing is
-    read from the failure body.
+    Cases that share a class name and a name are one test: pytest writes a
+    failure and a teardown error as two sibling cases. The diagnostic is
+    the exception type the runner reports. Nothing is read from the
+    failure body.
     """
     if "<!DOCTYPE" in xml_text or "<!ENTITY" in xml_text:
         raise ValueError("document type declarations are not accepted")
@@ -1453,16 +1503,29 @@ def arrivals_from_junit(xml_text: str) -> list[dict]:
 
 
 def _diagnostic(node) -> str:
+    """The exception type named by ``type`` or, failing that, by ``message``.
+
+    pytest writes no ``type``. Its message is ``Type: text``, a bare
+    ``assert ...`` for a rewritten assertion, or either of those wrapped
+    in ``failed on setup with "..."`` or ``failed on teardown with "..."``.
+    """
     kind = node.get("type")
     if kind:
         return kind.rsplit(".", 1)[-1]
-    return (node.get("message") or "").split(":", 1)[0].strip()
+    message = node.get("message") or ""
+    phase = _PHASE.match(message)
+    if phase:
+        message = phase.group(1)
+    if message.startswith("assert "):
+        return "AssertionError"
+    head = message.split(":", 1)[0].strip()
+    return head.rsplit(".", 1)[-1] if _DOTTED.fullmatch(head) else head
 ```
 
 - [ ] **Step 4: Run the test to verify it passes**
 
 Run: `python -m pytest -q tests/test_worker_junit.py`
-Expected: PASS, `6 passed`
+Expected: PASS, `8 passed`
 
 - [ ] **Step 5: Commit**
 
@@ -2253,7 +2316,7 @@ git commit -m "test(worker): check the delegation fixtures against each other"
 - [ ] **Step 1: Check the whole package and its style**
 
 Run: `python -m pytest -q tests/test_worker_triage.py tests/test_worker_replay.py tests/test_worker_recovery.py tests/test_worker_credit.py tests/test_worker_bounds.py tests/test_worker_splits.py tests/test_worker_junit.py tests/test_worker_screen.py tests/test_worker_contract.py tests/test_worker_fixtures.py`
-Expected: PASS, `85 passed`
+Expected: PASS, `87 passed`
 
 Run: `python -m ruff check omlx/worker_triage.py omlx/worker_contract.py omlx/worker_eval tests/test_worker_triage.py tests/test_worker_replay.py tests/test_worker_recovery.py tests/test_worker_credit.py tests/test_worker_bounds.py tests/test_worker_splits.py tests/test_worker_junit.py tests/test_worker_screen.py tests/test_worker_contract.py tests/test_worker_fixtures.py`
 Expected: `All checks passed!`
@@ -2325,7 +2388,7 @@ git commit -m "docs(worker): record the offline value screen decision"
 
 WP1 is complete when all of the following hold:
 
-1. The 85 offline tests and the ruff check in Task 11 Step 1 pass on the committed tree.
+1. The 87 offline tests and the ruff check in Task 11 Step 1 pass on the committed tree.
 2. The ADR records a verdict from real runner outcomes. A verdict from synthetic controls alone does not close WP1.
 3. For `stop` or `inconclusive`, no later package starts. For `candidate`, the next action is a review that settles findings 2–7 above, then a WP2 plan in this format.
 
