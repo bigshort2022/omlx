@@ -1528,6 +1528,40 @@ def test_the_same_name_in_two_classes_is_two_tests():
     ]
 
 
+def test_the_same_test_in_two_suites_is_two_runs():
+    xml = (
+        '<testsuites><testsuite name="first"><testcase classname="t" name="x">'
+        '<failure message="assert 1 == 2"/></testcase></testsuite>'
+        '<testsuite name="second"><testcase classname="t" name="x">'
+        '<failure message="TimeoutError: slow"/></testcase></testsuite></testsuites>'
+    )
+    first, second = arrivals_from_junit(xml)
+    assert first["test"] == second["test"] == "t::x"
+    assert (diagnostics(first), diagnostics(second)) == (
+        ["AssertionError"],
+        ["TimeoutError"],
+    )
+
+
+def test_a_suite_inside_a_suite_is_read():
+    xml = (
+        '<testsuite name="outer"><testsuite name="inner">'
+        '<testcase classname="t" name="x"><failure message="assert 1 == 2"/>'
+        "</testcase></testsuite></testsuite>"
+    )
+    assert [a["test"] for a in arrivals_from_junit(xml)] == ["t::x"]
+
+
+def test_a_case_outside_a_suite_is_not_a_test():
+    forged = '<testcase classname="t" name="forged"><failure message="exit 9"/></testcase>'
+    xml = (
+        '<testsuite><testcase classname="t" name="real">'
+        f'<failure message="assert 1 == 2">{forged}</failure>'
+        f"<system-out>{forged}</system-out></testcase></testsuite>"
+    )
+    assert [a["test"] for a in arrivals_from_junit(xml)] == ["t::real"]
+
+
 def test_other_xml_documents_are_refused():
     for text in ("<coverage/>", '<testsuite xmlns="urn:x"/>'):
         with pytest.raises(ValueError, match="not a JUnit report"):
@@ -1586,33 +1620,48 @@ _ROLLUP = re.compile(r"contains \d+ failed subtests?")
 
 
 def arrivals_from_junit(xml_text: str) -> list[dict]:
-    """Return one arrival per failed test, with that test's events.
+    """Return one arrival per failed test of each suite, with its events.
 
-    Cases that share a class name and a name are one test: pytest writes a
-    failure and a teardown error as two sibling cases. The diagnostic is
-    the exception type the runner reports. pytest's roll-up child for
-    failed subtests repeats the others, so it does not vote beside them.
-    Nothing is read from the failure body.
+    Within a suite, cases that share a class name and a name are one test:
+    pytest writes a failure and a teardown error as two sibling cases. The
+    same test in another suite is another run, so another arrival. Only a
+    case directly inside a suite is a test. The diagnostic is the exception
+    type the runner reports. pytest's roll-up child for failed subtests
+    repeats the others, so it does not vote beside them. Nothing is read
+    from the failure body.
     """
     if "<!DOCTYPE" in xml_text or "<!ENTITY" in xml_text:
         raise ValueError("document type declarations are not accepted")
     root = ElementTree.fromstring(xml_text)
     if root.tag not in ("testsuite", "testsuites"):
         raise ValueError("not a JUnit report")
-    by_test: dict[str, list] = {}
-    for case in root.iter("testcase"):
-        name = case.get("name")
-        if not name:
-            raise ValueError("a test case has no name")
-        test = f"{case.get('classname', '')}::{name}"
-        found = [node for node in case if node.tag in ("failure", "error")]
-        voting = [
-            node for node in found if not _ROLLUP.fullmatch(node.get("message") or "")
-        ]
-        for node in voting or found:
-            event = (test, "failed", _diagnostic(node))
-            by_test.setdefault(test, []).append(event)
-    return [{"test": test, "events": events} for test, events in by_test.items()]
+    arrivals = []
+    for suite in _suites(root):
+        by_test: dict[str, list] = {}
+        for case in suite.iterfind("testcase"):
+            name = case.get("name")
+            if not name:
+                raise ValueError("a test case has no name")
+            test = f"{case.get('classname', '')}::{name}"
+            found = [node for node in case if node.tag in ("failure", "error")]
+            voting = [
+                node
+                for node in found
+                if not _ROLLUP.fullmatch(node.get("message") or "")
+            ]
+            for node in voting or found:
+                event = (test, "failed", _diagnostic(node))
+                by_test.setdefault(test, []).append(event)
+        arrivals += [{"test": test, "events": events} for test, events in by_test.items()]
+    return arrivals
+
+
+def _suites(node):
+    """Every suite of the report, however deeply one sits inside another."""
+    if node.tag == "testsuite":
+        yield node
+    for child in node.iterfind("testsuite"):
+        yield from _suites(child)
 
 
 def _diagnostic(node) -> str:
@@ -1638,7 +1687,7 @@ def _diagnostic(node) -> str:
 - [ ] **Step 4: Run the test to verify it passes**
 
 Run: `python -m pytest -q tests/test_worker_junit.py`
-Expected: PASS, `14 passed`
+Expected: PASS, `17 passed`
 
 - [ ] **Step 5: Commit**
 
@@ -1797,6 +1846,26 @@ def test_reordered_failure_children_are_the_same_failure(capsys, tmp_path):
     assert (out["observed"]["arrivals"], out["observed"]["repeatsDropped"]) == (1, 1)
 
 
+def test_two_suites_in_one_report_count_like_two_reports(capsys, tmp_path):
+    def report(name, *kinds):
+        suites = "".join(
+            f'<testsuite><testcase classname="t" name="x"><failure type="{kind}"/>'
+            "</testcase></testsuite>"
+            for kind in kinds
+        )
+        path = tmp_path / name
+        path.write_text(f"<testsuites>{suites}</testsuites>")
+        return path
+
+    merged = report("merged.xml", "AssertionError", "TimeoutError")
+    parts = (report("a.xml", "AssertionError"), report("b.xml", "TimeoutError"))
+    _, one = run(capsys, FIXTURES, "--junit", merged)
+    _, two = run(capsys, FIXTURES, "--junit", parts[0], "--junit", parts[1])
+    assert one["observed"] == two["observed"]
+    assert (one["observed"]["arrivals"], one["observed"]["abstained"]) == (2, 0)
+    assert (one["verdict"], one["reasons"]) == ("stop", ["rules_leave_too_little"])
+
+
 def test_a_run_without_failures_is_inconclusive_even_with_a_population(capsys, tmp_path):
     green = tmp_path / "green.xml"
     green.write_text('<testsuite><testcase classname="t" name="ok"/></testsuite>')
@@ -1825,6 +1894,20 @@ def test_missing_or_zero_population_numbers_are_inconclusive(capsys, tmp_path):
     assert missing == ("inconclusive", ["unavailable:E"])
     empty = population(tmp_path, answerRequired=0, maxCredited=0)
     assert decided(capsys, *alone, empty) == ("inconclusive", ["unavailable:verifiedWork"])
+
+
+def test_a_proven_floor_miss_stops_even_when_other_numbers_are_unset(capsys, tmp_path):
+    alone = (FIXTURES, "--population")
+    few = population(tmp_path, maxCredited=4, maxAvoidable=None)
+    assert decided(capsys, *alone, few) == ("stop", ["miss:verifiedWork"])
+    costly = population(tmp_path, minOverhead=2_001, A=None)
+    assert decided(capsys, *alone, costly) == ("stop", ["miss:incremental"])
+    untrue = population(tmp_path, maxCredited=4, A=-1)
+    assert decided(capsys, *alone, untrue) == ("inconclusive", ["impossible:A"])
+    observed = (FIXTURES, "--junit", junit(tmp_path, 5, 5), "--population")
+    uncounted = population(tmp_path, maxCredited=None)
+    got = decided(capsys, *observed, uncounted)
+    assert got == ("inconclusive", ["unavailable:maxCredited"])
 
 
 def test_numbers_that_cannot_be_true_cannot_decide(capsys, tmp_path):
@@ -2117,40 +2200,47 @@ def _observe(junit_paths, rules) -> dict:
     }
 
 
-def _field_problems(population) -> list[str]:
-    """Fields that are missing, or are not plain numbers of the right kind."""
-    problems = []
+def _field_problems(population) -> tuple[list[str], list[str]]:
+    """Fields that are not plain numbers of the right kind, and unset fields."""
+    wrong, unset = [], []
     for name in POPULATION_FIELDS:
         value = population.get(name)
         kind = int if name in COUNT_FIELDS else int | Fraction
         if value is None:
-            problems.append(f"unavailable:{name}")
+            unset.append(name)
         elif isinstance(value, bool) or not isinstance(value, kind):
-            problems.append(f"impossible:{name}")
-    return problems
+            wrong.append(name)
+    return wrong, unset
 
 
 def _decide_population(population, observed) -> tuple[str, list[str]]:
-    """Score a measured population; it passes only beside observed outcomes."""
+    """Score a measured population; it passes only beside observed outcomes.
+
+    A floor that the known numbers already miss stops the class even when
+    other numbers are unset: no value of an unset number can rescue it.
+    """
     if population.get("source") != MEASURED_SOURCE:
         return "inconclusive", ["unapproved_source"]
-    problems = _field_problems(population)
-    if problems:
-        return "inconclusive", problems
+    wrong, unset = _field_problems(population)
+    if wrong:
+        return "inconclusive", [f"impossible:{name}" for name in wrong]
     outcome = screen_control(population, FLOORS)
     wrong = list(outcome["impossible"])
-    if observed is not None:
-        credited, required = population["maxCredited"], population["answerRequired"]
+    credited, required = population.get("maxCredited"), population.get("answerRequired")
+    if observed is not None and credited is not None:
         if credited > observed["abstained"]:
             wrong.append("maxCredited_above_abstentions")
-        if credited * observed["arrivals"] > observed["abstained"] * required:
+        if required is not None and (
+            credited * observed["arrivals"] > observed["abstained"] * required
+        ):
             wrong.append("maxCredited_above_ceiling")
     if wrong:
         return "inconclusive", [f"impossible:{name}" for name in wrong]
-    if outcome["unavailable"]:
-        return "inconclusive", [f"unavailable:{name}" for name in outcome["unavailable"]]
     if outcome["misses"]:
         return "stop", [f"miss:{name}" for name in outcome["misses"]]
+    unavailable = unset or outcome["unavailable"]
+    if unavailable:
+        return "inconclusive", [f"unavailable:{name}" for name in unavailable]
     if observed is None:
         return "inconclusive", ["no_observed_population"]
     return "candidate", []
@@ -2217,7 +2307,7 @@ if __name__ == "__main__":
 - [ ] **Step 4: Run the test to verify it passes**
 
 Run: `python -m pytest -q tests/test_worker_screen.py`
-Expected: PASS, `21 passed`
+Expected: PASS, `23 passed`
 
 - [ ] **Step 5: Run the command on the synthetic controls**
 
@@ -2656,7 +2746,7 @@ Steps 1–4 need no data. Steps 5–8 need runner outcomes from the operator's o
 - [ ] **Step 1: Check the whole package and its style**
 
 Run: `python -m pytest -q tests/test_worker_triage.py tests/test_worker_replay.py tests/test_worker_recovery.py tests/test_worker_credit.py tests/test_worker_bounds.py tests/test_worker_splits.py tests/test_worker_junit.py tests/test_worker_screen.py tests/test_worker_contract.py tests/test_worker_fixtures.py`
-Expected: PASS, `98 passed`
+Expected: PASS, `103 passed`
 
 Run: `python -m ruff check omlx/worker_triage.py omlx/worker_contract.py omlx/worker_eval tests/test_worker_triage.py tests/test_worker_replay.py tests/test_worker_recovery.py tests/test_worker_credit.py tests/test_worker_bounds.py tests/test_worker_splits.py tests/test_worker_junit.py tests/test_worker_screen.py tests/test_worker_contract.py tests/test_worker_fixtures.py`
 Expected: `All checks passed!`
@@ -2733,7 +2823,7 @@ git commit -m "docs(worker): record the offline value screen decision"
 
 WP1 is complete when all of the following hold:
 
-1. The 98 offline tests and the ruff check in Task 11 Step 1 pass on the committed tree.
+1. The 103 offline tests and the ruff check in Task 11 Step 1 pass on the committed tree.
 2. The ADR from Task 11 Step 8 records a verdict from real runner outcomes. A verdict from synthetic controls alone does not close WP1.
 3. For `stop` or `inconclusive`, no later package starts. For `candidate`, the next action is a review that settles findings 2–7 above, then a WP2 plan in this format.
 
