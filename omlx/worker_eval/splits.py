@@ -1,9 +1,11 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Keep related work in one independent group and one split."""
+"""Keep related work in one group and one split; vet a trial policy."""
 
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping, Sequence
+from datetime import UTC, datetime
+from math import isfinite
 
 LIVE_LIMITS = (
     "frontierTokens",
@@ -26,7 +28,7 @@ def independent_groups(items: Iterable[Mapping], splits: Sequence[str]) -> dict[
     for item in items:
         group, split = item["group"], item["split"]
         if split not in splits:
-            raise ValueError(f"undeclared split: {split}")
+            raise ValueError("an item names an undeclared split")
         if home.setdefault(group, split) != split:
             raise ValueError(f"a group spans {home[group]} and {split}")
     counts = dict.fromkeys(splits, 0)
@@ -35,17 +37,47 @@ def independent_groups(items: Iterable[Mapping], splits: Sequence[str]) -> dict[
     return counts
 
 
-def live_trial_blockers(policy: Mapping) -> list[str]:
+def _expiry(value) -> datetime | None:
+    """An expiry instant with a time zone, or ``None`` if the value is not one."""
+    if not isinstance(value, str):
+        return None
+    try:
+        moment = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    return moment if moment.tzinfo is not None else None
+
+
+def _is_cap(value) -> bool:
+    """A finite, non-negative number. A boolean is not a number here."""
+    return (
+        isinstance(value, int | float)
+        and not isinstance(value, bool)
+        and isfinite(value)
+        and value >= 0
+    )
+
+
+def live_trial_blockers(policy: Mapping, *, now: datetime | None = None) -> list[str]:
     """Reasons a trial policy cannot fund live work. Empty means it can.
 
-    A zero limit is a real cap. A missing or null limit is unknown, and
-    unknown is never treated as unlimited.
+    Only the literal ``True`` authorizes. The expiry must be a future
+    instant with a time zone. A zero limit is a real cap; anything that is
+    not a finite, non-negative number is unknown, and unknown is never
+    treated as unlimited.
     """
     blockers = []
     if policy.get("liveAuthorized") is not True:
         blockers.append("not_authorized")
-    if policy.get("expiresAt") is None:
+    expiry = _expiry(policy.get("expiresAt"))
+    if expiry is None:
         blockers.append("no_expiry")
-    limits = policy.get("limits", {})
-    blockers += [f"unset_limit:{name}" for name in LIVE_LIMITS if limits.get(name) is None]
+    elif expiry <= (now or datetime.now(UTC)):
+        blockers.append("expired")
+    limits = policy.get("limits")
+    if not isinstance(limits, Mapping):
+        limits = {}
+    blockers += [
+        f"unset_limit:{name}" for name in LIVE_LIMITS if not _is_cap(limits.get(name))
+    ]
     return blockers
