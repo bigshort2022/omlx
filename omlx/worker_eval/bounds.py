@@ -80,24 +80,6 @@ def min_n(ceiling: float, events: int = 0, alpha: float = 0.05) -> int:
     return n
 
 
-def min_successes(n: int, floor: float) -> int | None:
-    """Fewest successes of ``n`` whose Wilson lower bound reaches ``floor``."""
-    if n <= 0:
-        return None
-    for successes in range(n + 1):
-        if wilson_lower(successes, n) >= floor:
-            return successes
-    return None
-
-
-def required_run_success(n: int, floor: float, *, repeats: int) -> float | None:
-    """Per-run success an all-repeats-pass endpoint needs, for independent runs."""
-    if repeats <= 0:
-        raise ValueError("repeats must be positive")
-    needed = min_successes(n, floor)
-    return None if needed is None else (needed / n) ** (1 / repeats)
-
-
 def confirmation_load(
     *, groups: int, repeats: int, arms: int, local_arms: int, per_hour: int, per_day: int
 ) -> dict:
