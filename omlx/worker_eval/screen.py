@@ -22,6 +22,18 @@ from omlx.worker_eval.replay import replay_manifest, summarize
 from omlx.worker_eval.splits import live_trial_blockers
 from omlx.worker_triage import classify_by_rules
 
+# Frozen here so that editing a fixture cannot move a floor or a control.
+FLOORS = {"total": 20, "incremental": 10, "verifiedWork": 25}
+CONTROL_REPLAY = {"arrivals": 15, "resolved": 9, "wrong": 0, "abstained": 6}
+CONTROL_MISSES = {
+    "rules-dominate": ["incremental"],
+    "residual-too-small": ["verifiedWork"],
+    "exact-floors": [],
+    "expensive-review": ["total", "incremental"],
+}
+MEASURED_SOURCE = "approved-aggregate"
+COUNT_FIELDS = ("answerRequired", "maxCredited")
+
 
 def _load(path: Path):
     return json.loads(path.read_text())
@@ -29,6 +41,36 @@ def _load(path: Path):
 
 def _percent(share):
     return None if share is None else round(float(share * 100), 2)
+
+
+def _replay_controls(manifest, truth, economics) -> tuple[dict, list[str]]:
+    """Replay the frozen controls; name every way they fail to reproduce."""
+    controls = summarize(replay_manifest(manifest), truth)
+    problems = []
+    if controls["wrong"]:
+        problems.append("rules_wrong_on_controls")
+    if {key: controls[key] for key in CONTROL_REPLAY} != CONTROL_REPLAY:
+        problems.append("control_replay_changed")
+    if economics["thresholdsPercent"] != FLOORS:
+        problems.append("floors_changed")
+    recorded = {control.get("id"): control for control in economics["controls"]}
+    if len(economics["controls"]) != len(CONTROL_MISSES) or set(recorded) != set(
+        CONTROL_MISSES
+    ):
+        problems.append("control_set_changed")
+    for name, missed in CONTROL_MISSES.items():
+        control = recorded.get(name)
+        if control is None:
+            continue
+        expected = {
+            "optimisticB": control["expectedOptimisticB"],
+            "impossible": [],
+            "misses": missed,
+            "unavailable": [],
+        }
+        if screen_control(control, FLOORS) != expected:
+            problems.append(f"control_mismatch:{name}")
+    return controls, problems
 
 
 def _observe(junit_paths, rules) -> dict:
@@ -53,25 +95,42 @@ def _observe(junit_paths, rules) -> dict:
     }
 
 
-def _decide_population(population, floors, observed) -> tuple[str, list[str]]:
-    if population.get("source") in (None, "synthetic"):
-        return "inconclusive", ["synthetic_population"]
-    missing = [name for name in POPULATION_FIELDS if population.get(name) is None]
-    if missing:
-        return "inconclusive", [f"unavailable:{name}" for name in missing]
-    outcome = screen_control(population, floors)
-    wrong = outcome["impossible"]
-    if observed and (
-        population["maxCredited"] * observed["arrivals"]
-        > observed["abstained"] * population["answerRequired"]
-    ):
-        wrong = [*wrong, "maxCredited_above_ceiling"]
+def _field_problems(population) -> list[str]:
+    """Fields that are missing, or are not plain numbers of the right kind."""
+    problems = []
+    for name in POPULATION_FIELDS:
+        value = population.get(name)
+        kind = int if name in COUNT_FIELDS else int | float
+        if value is None:
+            problems.append(f"unavailable:{name}")
+        elif isinstance(value, bool) or not isinstance(value, kind):
+            problems.append(f"impossible:{name}")
+    return problems
+
+
+def _decide_population(population, observed) -> tuple[str, list[str]]:
+    """Score a measured population; it passes only beside observed outcomes."""
+    if population.get("source") != MEASURED_SOURCE:
+        return "inconclusive", ["unapproved_source"]
+    problems = _field_problems(population)
+    if problems:
+        return "inconclusive", problems
+    outcome = screen_control(population, FLOORS)
+    wrong = list(outcome["impossible"])
+    if observed is not None:
+        credited, required = population["maxCredited"], population["answerRequired"]
+        if credited > observed["abstained"]:
+            wrong.append("maxCredited_above_abstentions")
+        if credited * observed["arrivals"] > observed["abstained"] * required:
+            wrong.append("maxCredited_above_ceiling")
     if wrong:
         return "inconclusive", [f"impossible:{name}" for name in wrong]
     if outcome["unavailable"]:
         return "inconclusive", [f"unavailable:{name}" for name in outcome["unavailable"]]
     if outcome["misses"]:
         return "stop", [f"miss:{name}" for name in outcome["misses"]]
+    if observed is None:
+        return "inconclusive", ["no_observed_population"]
     return "candidate", []
 
 
@@ -79,35 +138,24 @@ def run_screen(fixtures: Path, junit_paths=(), population_path=None) -> dict:
     manifest = _load(fixtures / "manifest.json")
     truth = _load(fixtures / manifest["oracle"])["classification"]
     economics = _load(fixtures / "economics" / "screen.json")
-    floors = economics["thresholdsPercent"]
+    population = None if population_path is None else _load(population_path)
 
-    controls = summarize(replay_manifest(manifest), truth)
-    invalid = ["rules_wrong_on_controls"] if controls["wrong"] else []
-    for control in economics["controls"]:
-        expected = {
-            "optimisticB": control["expectedOptimisticB"],
-            "impossible": [],
-            "misses": control["misses"],
-            "unavailable": [],
-        }
-        if screen_control(control, floors) != expected:
-            invalid.append(f"control_mismatch:{control['id']}")
+    controls, invalid = _replay_controls(manifest, truth, economics)
     controls["localWorkCeilingPercent"] = _percent(controls.pop("localWorkCeiling"))
-
     observed = _observe(junit_paths, manifest["rules"]) if junit_paths else None
-    too_little = bool(observed and observed["arrivals"]) and (
-        observed["abstained"] * 100 < floors["verifiedWork"] * observed["arrivals"]
-    )
+
     if invalid:
         verdict, reasons = "invalid", invalid
-    elif too_little:
+    elif observed is not None and not observed["arrivals"]:
+        verdict, reasons = "inconclusive", ["no_failed_arrivals"]
+    elif observed is not None and (
+        observed["abstained"] * 100 < FLOORS["verifiedWork"] * observed["arrivals"]
+    ):
         verdict, reasons = "stop", ["rules_leave_too_little"]
-    elif population_path is not None:
-        verdict, reasons = _decide_population(_load(population_path), floors, observed)
+    elif population is not None:
+        verdict, reasons = _decide_population(population, observed)
     elif observed is None:
         verdict, reasons = "inconclusive", ["no_observed_population"]
-    elif not observed["arrivals"]:
-        verdict, reasons = "inconclusive", ["no_failed_arrivals"]
     else:
         verdict, reasons = "inconclusive", ["no_measured_population"]
     return {

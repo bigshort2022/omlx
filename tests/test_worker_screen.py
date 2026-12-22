@@ -20,6 +20,7 @@ POPULATION = {
     "answerRequired": 20,
     "maxCredited": 5,
 }
+OVER_BUDGET = ("stop", ["miss:total", "miss:incremental"])
 
 
 def run(capsys, *argv):
@@ -27,7 +28,14 @@ def run(capsys, *argv):
     return code, json.loads(capsys.readouterr().out)
 
 
-def junit(tmp_path, cases, name="run.xml"):
+def decided(capsys, *argv):
+    out = run(capsys, *argv)[1]
+    return out["verdict"], out["reasons"]
+
+
+def junit(tmp_path, resolved, unresolved, name="run.xml"):
+    cases = [(f"known{i}", KNOWN) for i in range(resolved)]
+    cases += [(f"odd{i}", ODD) for i in range(unresolved)]
     body = "".join(
         f'<testcase classname="t" name="{case}"><failure {attr}/></testcase>'
         for case, attr in cases
@@ -41,6 +49,16 @@ def population(tmp_path, **changes):
     path = tmp_path / "population.json"
     path.write_text(json.dumps(POPULATION | changes))
     return path
+
+
+def edited_fixtures(tmp_path, name, change):
+    fixtures = tmp_path / f"worker-{len(list(tmp_path.iterdir()))}"
+    shutil.copytree(FIXTURES, fixtures)
+    target = fixtures / name
+    data = json.loads(target.read_text())
+    change(data)
+    target.write_text(json.dumps(data))
+    return fixtures
 
 
 def test_synthetic_controls_alone_are_inconclusive(capsys):
@@ -62,8 +80,7 @@ def test_synthetic_controls_alone_are_inconclusive(capsys):
 
 
 def test_rules_that_resolve_almost_everything_stop_the_class(capsys, tmp_path):
-    cases = [(f"n{i}", KNOWN) for i in range(9)] + [("odd", ODD)]
-    code, out = run(capsys, FIXTURES, "--junit", junit(tmp_path, cases))
+    code, out = run(capsys, FIXTURES, "--junit", junit(tmp_path, 9, 1))
     assert code == 0
     assert out["observed"] == {
         "arrivals": 10,
@@ -76,66 +93,82 @@ def test_rules_that_resolve_almost_everything_stop_the_class(capsys, tmp_path):
 
 
 def test_a_stop_from_real_outcomes_overrides_a_favorable_population(capsys, tmp_path):
-    cases = [(f"n{i}", KNOWN) for i in range(9)] + [("odd", ODD)]
-    argv = ("--junit", junit(tmp_path, cases), "--population", population(tmp_path))
-    assert run(capsys, FIXTURES, *argv)[1]["verdict"] == "stop"
+    argv = ("--junit", junit(tmp_path, 9, 1), "--population", population(tmp_path))
+    assert decided(capsys, FIXTURES, *argv) == ("stop", ["rules_leave_too_little"])
 
 
-def test_enough_residual_still_needs_a_measured_population(capsys, tmp_path):
-    cases = [("known", KNOWN), ("a", ODD), ("b", ODD), ("c", ODD)]
-    _, out = run(capsys, FIXTURES, "--junit", junit(tmp_path, cases))
-    assert out["observed"]["localWorkCeilingPercent"] == 75.0
+def test_a_ceiling_exactly_at_the_floor_does_not_stop(capsys, tmp_path):
+    _, out = run(capsys, FIXTURES, "--junit", junit(tmp_path, 3, 1))
+    assert out["observed"]["localWorkCeilingPercent"] == 25.0
     assert (out["verdict"], out["reasons"]) == ("inconclusive", ["no_measured_population"])
 
 
 def test_the_same_failure_in_two_runs_is_one_arrival(capsys, tmp_path):
-    cases = [("known", KNOWN), ("a", ODD)]
-    first = junit(tmp_path, cases, "first.xml")
-    second = junit(tmp_path, cases, "second.xml")
+    first = junit(tmp_path, 1, 1, "first.xml")
+    second = junit(tmp_path, 1, 1, "second.xml")
     _, out = run(capsys, FIXTURES, "--junit", first, "--junit", second)
     assert (out["observed"]["arrivals"], out["observed"]["repeatsDropped"]) == (2, 2)
 
 
-def test_a_run_without_failures_is_inconclusive(capsys, tmp_path):
-    path = tmp_path / "green.xml"
-    path.write_text('<testsuite><testcase classname="t" name="ok"/></testsuite>')
-    _, out = run(capsys, FIXTURES, "--junit", path)
-    assert (out["verdict"], out["reasons"]) == ("inconclusive", ["no_failed_arrivals"])
+def test_a_run_without_failures_is_inconclusive_even_with_a_population(capsys, tmp_path):
+    green = tmp_path / "green.xml"
+    green.write_text('<testsuite><testcase classname="t" name="ok"/></testsuite>')
+    expected = ("inconclusive", ["no_failed_arrivals"])
+    assert decided(capsys, FIXTURES, "--junit", green) == expected
+    argv = ("--junit", green, "--population", population(tmp_path))
+    assert decided(capsys, FIXTURES, *argv) == expected
 
 
-def test_a_measured_population_at_the_floors_is_a_candidate(capsys, tmp_path):
-    _, out = run(capsys, FIXTURES, "--population", population(tmp_path))
-    assert (out["verdict"], out["reasons"]) == ("candidate", [])
-    _, out = run(capsys, FIXTURES, "--population", population(tmp_path, minOverhead=2_001))
-    assert (out["verdict"], out["reasons"]) == ("stop", ["miss:total", "miss:incremental"])
+def test_a_candidate_needs_observed_outcomes_and_a_measured_population(capsys, tmp_path):
+    argv = (FIXTURES, "--junit", junit(tmp_path, 5, 5), "--population")
+    assert decided(capsys, *argv, population(tmp_path)) == ("candidate", [])
+    assert decided(capsys, *argv, population(tmp_path, minOverhead=2_001)) == OVER_BUDGET
+
+
+def test_a_population_alone_can_stop_but_cannot_pass(capsys, tmp_path):
+    alone = (FIXTURES, "--population")
+    unobserved = ("inconclusive", ["no_observed_population"])
+    assert decided(capsys, *alone, population(tmp_path)) == unobserved
+    assert decided(capsys, *alone, population(tmp_path, minOverhead=2_001)) == OVER_BUDGET
 
 
 def test_missing_or_zero_population_numbers_are_inconclusive(capsys, tmp_path):
-    _, out = run(capsys, FIXTURES, "--population", population(tmp_path, E=None))
-    assert (out["verdict"], out["reasons"]) == ("inconclusive", ["unavailable:E"])
+    alone = (FIXTURES, "--population")
+    missing = decided(capsys, *alone, population(tmp_path, E=None))
+    assert missing == ("inconclusive", ["unavailable:E"])
     empty = population(tmp_path, answerRequired=0, maxCredited=0)
-    _, out = run(capsys, FIXTURES, "--population", empty)
-    assert (out["verdict"], out["reasons"]) == ("inconclusive", ["unavailable:verifiedWork"])
+    assert decided(capsys, *alone, empty) == ("inconclusive", ["unavailable:verifiedWork"])
 
 
-def test_a_synthetic_population_cannot_decide(capsys, tmp_path):
-    _, out = run(capsys, FIXTURES, "--population", population(tmp_path, source="synthetic"))
-    assert (out["verdict"], out["reasons"]) == ("inconclusive", ["synthetic_population"])
+def test_numbers_that_cannot_be_true_cannot_decide(capsys, tmp_path):
+    for changes, reason in (
+        ({"maxAvoidable": 100_000}, "impossible:maxAvoidable"),
+        ({"answerRequired": 1, "maxCredited": 0.25}, "impossible:maxCredited"),
+        ({"A": True}, "impossible:A"),
+        ({"E": "80000"}, "impossible:E"),
+    ):
+        got = decided(capsys, FIXTURES, "--population", population(tmp_path, **changes))
+        assert got == ("inconclusive", [reason]), changes
 
 
-def test_impossible_population_numbers_cannot_decide(capsys, tmp_path):
-    _, out = run(capsys, FIXTURES, "--population", population(tmp_path, maxAvoidable=100_000))
-    assert (out["verdict"], out["reasons"]) == ("inconclusive", ["impossible:maxAvoidable"])
+def test_only_the_approved_measured_source_can_decide(capsys, tmp_path):
+    for source in ("synthetic", None, "", False, " approved-aggregate "):
+        path = population(tmp_path, source=source)
+        got = decided(capsys, FIXTURES, "--population", path)
+        assert got == ("inconclusive", ["unapproved_source"]), source
 
 
-def test_credited_work_cannot_exceed_what_rules_leave(capsys, tmp_path):
-    cases = [("known", KNOWN), ("a", ODD), ("b", ODD), ("c", ODD)]
-    argv = (FIXTURES, "--junit", junit(tmp_path, cases), "--population")
-    _, out = run(capsys, *argv, population(tmp_path, maxCredited=16))
-    assert out["reasons"] == ["impossible:maxCredited_above_ceiling"]
-    assert out["verdict"] == "inconclusive"
-    _, out = run(capsys, *argv, population(tmp_path, maxCredited=15))
-    assert (out["verdict"], out["reasons"]) == ("candidate", [])
+def test_credited_work_cannot_exceed_the_observed_abstentions(capsys, tmp_path):
+    argv = (FIXTURES, "--junit", junit(tmp_path, 1, 3), "--population")
+    got = decided(capsys, *argv, population(tmp_path))
+    assert got == ("inconclusive", ["impossible:maxCredited_above_abstentions"])
+
+
+def test_credited_share_cannot_exceed_the_observed_ceiling(capsys, tmp_path):
+    argv = (FIXTURES, "--junit", junit(tmp_path, 30, 10), "--population")
+    got = decided(capsys, *argv, population(tmp_path, maxCredited=6))
+    assert got == ("inconclusive", ["impossible:maxCredited_above_ceiling"])
+    assert decided(capsys, *argv, population(tmp_path)) == ("candidate", [])
 
 
 def test_unreadable_input_is_invalid_without_a_traceback(capsys, tmp_path):
@@ -147,44 +180,56 @@ def test_unreadable_input_is_invalid_without_a_traceback(capsys, tmp_path):
     code, out = run(capsys, FIXTURES, "--junit", broken)
     assert (code, out["reasons"]) == (1, ["unreadable_input:ParseError"])
     endless = population(tmp_path, A=float("inf"))
-    code, out = run(capsys, FIXTURES, "--population", endless)
+    assert run(capsys, FIXTURES, "--population", endless)[1]["verdict"] == "invalid"
+
+
+def test_an_unreadable_population_is_invalid_even_when_rules_would_stop(capsys, tmp_path):
+    bad = tmp_path / "population.json"
+    bad.write_text("{")
+    argv = ("--junit", junit(tmp_path, 9, 1), "--population", bad)
+    code, out = run(capsys, FIXTURES, *argv)
     assert (code, out["verdict"]) == (1, "invalid")
 
 
 def test_output_never_contains_runner_payload(capsys, tmp_path):
-    cases = [("secret_case", 'message="token=hunter2: boom"')]
-    assert main([str(FIXTURES), "--junit", str(junit(tmp_path, cases))]) == 0
+    path = tmp_path / "run.xml"
+    path.write_text(
+        '<testsuite><testcase classname="t" name="secret_case">'
+        '<failure message="token=hunter2: boom"/></testcase></testsuite>'
+    )
+    assert main([str(FIXTURES), "--junit", str(path)]) == 0
     printed = capsys.readouterr().out
     assert "secret_case" not in printed
     assert "hunter2" not in printed
 
 
-def test_a_broken_control_invalidates_the_screen(capsys, tmp_path):
-    fixtures = tmp_path / "worker"
-    shutil.copytree(FIXTURES, fixtures)
-    screen = fixtures / "economics" / "screen.json"
-    data = json.loads(screen.read_text())
-    data["controls"][0]["expectedOptimisticB"] = 1
-    screen.write_text(json.dumps(data))
-    code, out = run(capsys, fixtures)
-    assert code == 1
-    assert (out["verdict"], out["reasons"]) == ("invalid", ["control_mismatch:rules-dominate"])
+def test_altered_controls_or_floors_invalidate_the_screen(capsys, tmp_path):
+    def wrong_expectation(data):
+        data["controls"][0]["expectedOptimisticB"] = 1
 
+    def wrong_rule(data):
+        data["rules"]["exactMatches"]["AssertionError"] = "timeout"
 
-def test_a_wrong_rule_on_the_controls_invalidates_the_screen(capsys, tmp_path):
-    fixtures = tmp_path / "worker"
-    shutil.copytree(FIXTURES, fixtures)
-    manifest = fixtures / "manifest.json"
-    data = json.loads(manifest.read_text())
-    data["rules"]["exactMatches"]["AssertionError"] = "timeout"
-    manifest.write_text(json.dumps(data))
-    code, out = run(capsys, fixtures)
-    assert code == 1
-    assert (out["verdict"], out["reasons"]) == ("invalid", ["rules_wrong_on_controls"])
+    def no_rules(data):
+        data["rules"]["exactMatches"] = {}
 
+    def no_controls(data):
+        data["controls"] = []
 
-def test_a_ceiling_exactly_at_the_floor_does_not_stop(capsys, tmp_path):
-    cases = [("a", KNOWN), ("b", KNOWN), ("c", KNOWN), ("odd", ODD)]
-    _, out = run(capsys, FIXTURES, "--junit", junit(tmp_path, cases))
-    assert out["observed"]["localWorkCeilingPercent"] == 25.0
-    assert (out["verdict"], out["reasons"]) == ("inconclusive", ["no_measured_population"])
+    def lower_floor(data):
+        data["thresholdsPercent"]["incremental"] = 2
+
+    def renamed_control(data):
+        data["controls"][0]["id"] = "secret_text"
+
+    economics, manifest = "economics/screen.json", "manifest.json"
+    for name, change, reasons in (
+        (economics, wrong_expectation, ["control_mismatch:rules-dominate"]),
+        (manifest, wrong_rule, ["rules_wrong_on_controls", "control_replay_changed"]),
+        (manifest, no_rules, ["control_replay_changed"]),
+        (economics, no_controls, ["control_set_changed"]),
+        (economics, lower_floor, ["floors_changed"]),
+        (economics, renamed_control, ["control_set_changed"]),
+    ):
+        code, out = run(capsys, edited_fixtures(tmp_path, name, change))
+        assert (code, out["verdict"], out["reasons"]) == (1, "invalid", reasons)
