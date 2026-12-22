@@ -709,7 +709,8 @@ def test_one_credit_per_arrival_over_all_answer_required_arrivals():
         + [arrival(resolution=True, contribution=True)]
         + [arrival(resolution=True)] * 2
         + [arrival(contribution=True)] * 2
-        + [arrival()] * 7
+        + [arrival(rulesResolved=True)] * 2
+        + [arrival()] * 5
     )
     assert len(arrivals) == 20
     assert credited_arrivals(arrivals) == {
@@ -726,12 +727,13 @@ def test_expected_refusals_are_outside_the_denominator():
     assert credited_arrivals(arrivals)["verifiedWork"] == 1
 
 
-def test_rules_or_ineligible_work_cannot_earn_model_credit():
+def test_rules_ineligible_or_refusal_arrivals_cannot_earn_model_credit():
     for flags in (
         {"eligible": False, "resolution": True},
         {"rulesResolved": True, "contribution": True},
+        {"answerRequired": False, "resolution": True},
     ):
-        with pytest.raises(ValueError, match="without a model completion"):
+        with pytest.raises(ValueError, match="cannot earn model credit"):
             credited_arrivals([arrival(**flags)])
 
 
@@ -786,14 +788,16 @@ def credited_arrivals(arrivals: Iterable[Mapping]) -> dict:
 
     One credit per arrival; a resolution takes precedence over a
     contribution. Ineligible arrivals stay in the denominator. Expected
-    refusals are outside it. Work that never reached the model cannot
-    carry model credit.
+    refusals are outside it. Work that never reached the model, and an
+    expected refusal, cannot carry model credit. The caller lists each
+    arrival once.
     """
     required = resolutions = contributions = 0
     for item in arrivals:
         claimed = item["resolution"] or item["contribution"]
-        if claimed and (not item["eligible"] or item["rulesResolved"]):
-            raise ValueError("credit claimed without a model completion")
+        reached_model = item["eligible"] and not item["rulesResolved"]
+        if claimed and not (reached_model and item["answerRequired"]):
+            raise ValueError("this arrival cannot earn model credit")
         if not item["answerRequired"]:
             continue
         required += 1
@@ -874,8 +878,14 @@ def test_zero_event_minimums_match_the_design():
 
 def test_exact_upper_matches_the_closed_form_and_its_edges():
     assert exact_upper(0, 149) == pytest.approx(1 - 0.05 ** (1 / 149), abs=1e-12)
+    assert exact_upper(148, 149) == pytest.approx(0.95 ** (1 / 149), abs=1e-9)
     assert exact_upper(149, 149) == 1.0
     assert exact_upper(0, 0) is None
+
+
+def test_many_events_in_a_large_sample_do_not_underflow_to_a_pass():
+    assert exact_upper(2000, 4000) > 0.5
+    assert exact_lower(1, 299) < 0.001
 
 
 def test_each_observed_harm_raises_the_required_sample():
@@ -891,6 +901,8 @@ def test_wilson_lower_matches_the_design_example():
 
 def test_confirmation_tolerates_two_failed_tasks_in_149():
     assert min_successes(149, 0.95) == 147
+    assert min_successes(10, 0.95) is None
+    assert min_successes(0, 0.95) is None
     assert wilson_lower(146, 149) < 0.95 <= wilson_lower(147, 149)
     assert required_run_success(149, 0.95, repeats=3) == pytest.approx(0.9955, abs=1e-4)
 
@@ -904,6 +916,8 @@ def test_out_of_range_inputs_are_errors_not_bounds():
         lambda: wilson_lower(11, 10),
         lambda: exact_upper(-1, 10),
         lambda: exact_lower(11, 10),
+        lambda: exact_upper(5, 10, alpha=0),
+        lambda: exact_upper(5, 10, alpha=1),
         lambda: min_n(0),
         lambda: min_n(1.0),
         lambda: min_n(0.02, events=-1),
@@ -944,7 +958,7 @@ Every count is of independent groups, never of repeats or variants.
 
 from __future__ import annotations
 
-from math import ceil, log, sqrt
+from math import ceil, exp, lgamma, log, log1p, sqrt
 
 Z_TWO_SIDED_95 = 1.959963984540054
 
@@ -966,13 +980,19 @@ def wilson_lower(successes: int, n: int, z: float = Z_TWO_SIDED_95) -> float | N
 
 
 def _at_most(events: int, n: int, p: float) -> float:
-    """P(X <= events) for X ~ Binomial(n, p), with 0 < p < 1."""
-    term = (1 - p) ** n
-    total = term
-    for i in range(events):
-        term *= (n - i) / (i + 1) * p / (1 - p)
-        total += term
-    return total
+    """P(X <= events) for X ~ Binomial(n, p), with 0 < p < 1.
+
+    Terms are summed in log space. A running product starting from
+    (1 - p) ** n underflows to zero for large n, which reads as a bound
+    that is far too favorable.
+    """
+    log_p, log_q = log(p), log1p(-p)
+    logs = [
+        lgamma(n + 1) - lgamma(i + 1) - lgamma(n - i + 1) + i * log_p + (n - i) * log_q
+        for i in range(events + 1)
+    ]
+    peak = max(logs)
+    return min(1.0, exp(peak) * sum(exp(value - peak) for value in logs))
 
 
 def exact_upper(events: int, n: int, alpha: float = 0.05) -> float | None:
@@ -980,11 +1000,15 @@ def exact_upper(events: int, n: int, alpha: float = 0.05) -> float | None:
     if n <= 0:
         return None
     _check(events, n)
+    if not 0 < alpha < 1:
+        raise ValueError("alpha must be inside 0..1")
     if events == n:
         return 1.0
     low, high = 0.0, 1.0
     for _ in range(60):
         mid = (low + high) / 2
+        if not 0.0 < mid < 1.0:
+            break
         if _at_most(events, n, mid) > alpha:
             low = mid
         else:
@@ -1010,6 +1034,8 @@ def min_n(ceiling: float, events: int = 0, alpha: float = 0.05) -> int:
 
 def min_successes(n: int, floor: float) -> int | None:
     """Fewest successes of ``n`` whose Wilson lower bound reaches ``floor``."""
+    if n <= 0:
+        return None
     for successes in range(n + 1):
         if wilson_lower(successes, n) >= floor:
             return successes
@@ -1031,18 +1057,19 @@ def confirmation_load(
     if min(groups, repeats, arms, local_arms) < 0 or min(per_hour, per_day) <= 0:
         raise ValueError("counts must be non-negative and caps positive")
     local = groups * repeats * local_arms
+    daily = min(per_day, 24 * per_hour)
     return {
         "armObservations": groups * repeats * arms,
         "maxLocalInvocations": local,
-        "minOperatorHours": ceil(local / per_hour),
-        "minDays": ceil(local / per_day),
+        "minOperatorHours": -(-local // per_hour),
+        "minDays": -(-local // daily),
     }
 ```
 
 - [ ] **Step 4: Run the test to verify it passes**
 
 Run: `python -m pytest -q tests/test_worker_bounds.py`
-Expected: PASS, `8 passed`
+Expected: PASS, `9 passed`
 
 - [ ] **Step 5: Commit**
 
@@ -2088,7 +2115,7 @@ git commit -m "test(worker): check the delegation fixtures against each other"
 - [ ] **Step 1: Check the whole package and its style**
 
 Run: `python -m pytest -q tests/test_worker_triage.py tests/test_worker_replay.py tests/test_worker_recovery.py tests/test_worker_credit.py tests/test_worker_bounds.py tests/test_worker_splits.py tests/test_worker_junit.py tests/test_worker_screen.py tests/test_worker_contract.py tests/test_worker_fixtures.py`
-Expected: PASS, `74 passed`
+Expected: PASS, `75 passed`
 
 Run: `python -m ruff check omlx/worker_triage.py omlx/worker_contract.py omlx/worker_eval tests/test_worker_triage.py tests/test_worker_replay.py tests/test_worker_recovery.py tests/test_worker_credit.py tests/test_worker_bounds.py tests/test_worker_splits.py tests/test_worker_junit.py tests/test_worker_screen.py tests/test_worker_contract.py tests/test_worker_fixtures.py`
 Expected: `All checks passed!`
@@ -2160,7 +2187,7 @@ git commit -m "docs(worker): record the offline value screen decision"
 
 WP1 is complete when all of the following hold:
 
-1. The 74 offline tests and the ruff check in Task 11 Step 1 pass on the committed tree.
+1. The 75 offline tests and the ruff check in Task 11 Step 1 pass on the committed tree.
 2. The ADR records a verdict from real runner outcomes. A verdict from synthetic controls alone does not close WP1.
 3. For `stop` or `inconclusive`, no later package starts. For `candidate`, the next action is a review that settles findings 2–7 above, then a WP2 plan in this format.
 
