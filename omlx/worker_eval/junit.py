@@ -6,7 +6,7 @@ from __future__ import annotations
 import re
 from xml.etree import ElementTree
 
-_PHASE = re.compile(r'failed on (?:setup|teardown) with "(.*)', re.DOTALL)
+_PHASE = re.compile(r'failed on (?:setup|teardown) with "(.*)"', re.DOTALL)
 _DOTTED = re.compile(r"[A-Za-z_][\w.]*")
 
 
@@ -20,8 +20,11 @@ def arrivals_from_junit(xml_text: str) -> list[dict]:
     """
     if "<!DOCTYPE" in xml_text or "<!ENTITY" in xml_text:
         raise ValueError("document type declarations are not accepted")
+    root = ElementTree.fromstring(xml_text)
+    if root.tag not in ("testsuite", "testsuites"):
+        raise ValueError("not a JUnit report")
     by_test: dict[str, list] = {}
-    for case in ElementTree.fromstring(xml_text).iter("testcase"):
+    for case in root.iter("testcase"):
         name = case.get("name")
         if not name:
             raise ValueError("a test case has no name")
@@ -44,7 +47,7 @@ def _diagnostic(node) -> str:
     if kind:
         return kind.rsplit(".", 1)[-1]
     message = node.get("message") or ""
-    phase = _PHASE.match(message)
+    phase = _PHASE.fullmatch(message)
     if phase:
         message = phase.group(1)
     if message.startswith("assert "):

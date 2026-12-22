@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """JUnit runner output becomes rule events, one arrival per failed test."""
 
+from xml.sax.saxutils import quoteattr
+
 import pytest
 
 from omlx.worker_eval.junit import arrivals_from_junit
@@ -10,6 +12,14 @@ RULES = {
     "state": "failed",
     "exactMatches": {"AssertionError": "assertion", "TimeoutError": "timeout"},
 }
+NAMES = (
+    "test_bare_assert",
+    "test_message_assert",
+    "test_raised",
+    "test_setup",
+    "test_fail_then_teardown",
+    "test_rows",
+)
 RUN = """<testsuites><testsuite name="pytest" tests="8" failures="5" errors="2">
 <testcase classname="test_shapes" name="test_bare_assert">
   <failure message="assert 3 == 2">trace</failure></testcase>
@@ -37,16 +47,18 @@ def diagnostics(arrival):
     return [event[2] for event in arrival["events"]]
 
 
+def diagnostic_of(message):
+    xml = (
+        '<testsuite><testcase classname="t" name="a">'
+        f"<error message={quoteattr(message)}/></testcase></testsuite>"
+    )
+    (arrival,) = arrivals_from_junit(xml)
+    return diagnostics(arrival)[0]
+
+
 def test_each_failed_pytest_test_becomes_one_arrival():
     arrivals = arrivals_from_junit(RUN)
-    assert [a["test"].removeprefix("test_shapes::") for a in arrivals] == [
-        "test_bare_assert",
-        "test_message_assert",
-        "test_raised",
-        "test_setup",
-        "test_fail_then_teardown",
-        "test_rows",
-    ]
+    assert [a["test"] for a in arrivals] == [f"test_shapes::{name}" for name in NAMES]
     assert [diagnostics(a) for a in arrivals] == [
         ["AssertionError"],
         ["AssertionError"],
@@ -89,6 +101,36 @@ def test_a_type_attribute_wins_and_module_prefixes_are_dropped():
         ["TimeoutError"],
         ["TimeoutError"],
     ]
+
+
+def test_setup_and_teardown_wrappers_name_the_exception():
+    assert diagnostic_of('failed on setup with "TimeoutError"') == "TimeoutError"
+    assert diagnostic_of('failed on teardown with "TimeoutError"') == "TimeoutError"
+    assert diagnostic_of('failed on setup with "AssertionError: a\nb"') == "AssertionError"
+    assert diagnostic_of('failed on teardown with "assert 1 == 2"') == "AssertionError"
+
+
+def test_free_text_before_a_colon_is_kept_whole():
+    assert diagnostic_of("got 1.5 rows: expected 2") == "got 1.5 rows"
+
+
+def test_the_same_name_in_two_classes_is_two_tests():
+    xml = (
+        '<testsuite><testcase classname="tests.a" name="test_init">'
+        '<failure message="assert 1 == 2"/></testcase>'
+        '<testcase classname="tests.b" name="test_init">'
+        '<failure message="TimeoutError: slow"/></testcase></testsuite>'
+    )
+    assert [a["test"] for a in arrivals_from_junit(xml)] == [
+        "tests.a::test_init",
+        "tests.b::test_init",
+    ]
+
+
+def test_other_xml_documents_are_refused():
+    for text in ("<coverage/>", '<testsuite xmlns="urn:x"/>'):
+        with pytest.raises(ValueError, match="not a JUnit report"):
+            arrivals_from_junit(text)
 
 
 def test_passing_and_skipped_cases_are_not_arrivals():
