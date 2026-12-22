@@ -44,25 +44,34 @@ MEASURED_SOURCE = "approved-aggregate"
 COUNT_FIELDS = ("answerRequired", "maxCredited")
 
 
-def _load(path: Path):
-    return json.loads(path.read_text())
+def _load_fixtures(fixtures: Path) -> tuple[dict, bool]:
+    """Read each frozen fixture once; hash and parse the same bytes."""
+    loaded, changed = {}, False
+    for name, digest in FROZEN_SHA256.items():
+        raw = (fixtures / name).read_bytes()
+        changed = changed or hashlib.sha256(raw).hexdigest() != digest
+        loaded[name] = json.loads(raw)
+    return loaded, changed
 
 
 def _refuse_constant(name: str):
     raise ValueError(f"{name} is not a number")
 
 
+def _unique_fields(pairs):
+    fields = dict(pairs)
+    if len(fields) != len(pairs):
+        raise ValueError("a field is repeated")
+    return fields
+
+
 def _load_population(path: Path):
-    """Read decimals exactly; refuse NaN and Infinity."""
+    """Read decimals exactly; refuse NaN, Infinity and repeated fields."""
     return json.loads(
-        path.read_text(), parse_float=Fraction, parse_constant=_refuse_constant
-    )
-
-
-def _fixtures_changed(fixtures: Path) -> bool:
-    return any(
-        hashlib.sha256((fixtures / name).read_bytes()).hexdigest() != digest
-        for name, digest in FROZEN_SHA256.items()
+        path.read_text(),
+        parse_float=Fraction,
+        parse_constant=_refuse_constant,
+        object_pairs_hook=_unique_fields,
     )
 
 
@@ -163,13 +172,14 @@ def _decide_population(population, observed) -> tuple[str, list[str]]:
 
 
 def run_screen(fixtures: Path, junit_paths=(), population_path=None) -> dict:
-    manifest = _load(fixtures / "manifest.json")
-    truth = _load(fixtures / "oracles.json")["classification"]
-    economics = _load(fixtures / "economics" / "screen.json")
+    loaded, changed = _load_fixtures(fixtures)
+    manifest = loaded["manifest.json"]
+    truth = loaded["oracles.json"]["classification"]
+    economics = loaded["economics/screen.json"]
     population = None if population_path is None else _load_population(population_path)
 
     controls, problems = _replay_controls(manifest, truth, economics)
-    invalid = ["fixtures_changed"] * _fixtures_changed(fixtures) + problems
+    invalid = ["fixtures_changed"] * changed + problems
     controls["localWorkCeilingPercent"] = _percent(controls.pop("localWorkCeiling"))
     observed = _observe(junit_paths, manifest["rules"]) if junit_paths else None
 

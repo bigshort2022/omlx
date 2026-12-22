@@ -178,6 +178,15 @@ def test_population_decimals_are_read_exactly(capsys, tmp_path):
     assert got == ("inconclusive", ["impossible:maxAvoidable"])
 
 
+def test_a_population_with_a_repeated_field_is_unreadable(capsys, tmp_path):
+    path = tmp_path / "population.json"
+    path.write_text(json.dumps(POPULATION)[:-1] + ', "minOverhead": 2001}')
+    argv = ("--junit", junit(tmp_path, 5, 5), "--population", path)
+    code, out = run(capsys, FIXTURES, *argv)
+    assert code == 1
+    assert out == {"verdict": "invalid", "reasons": ["unreadable_input:ValueError"]}
+
+
 def test_only_the_approved_measured_source_can_decide(capsys, tmp_path):
     for source in ("synthetic", None, "", False, " approved-aggregate "):
         path = population(tmp_path, source=source)
@@ -225,9 +234,16 @@ def test_output_never_contains_runner_payload(capsys, tmp_path):
         '<failure message="token=hunter2: boom"/></testcase></testsuite>'
     )
     assert main([str(FIXTURES), "--junit", str(path)]) == 0
-    printed = capsys.readouterr().out
-    assert "secret_case" not in printed
-    assert "hunter2" not in printed
+    nameless = tmp_path / "nameless.xml"
+    nameless.write_text(
+        '<testsuite><testcase classname="secret_case">'
+        '<failure message="token=hunter2: boom"/></testcase></testsuite>'
+    )
+    assert main([str(FIXTURES), "--junit", str(nameless)]) == 1
+    captured = capsys.readouterr()
+    for printed in (captured.out, captured.err):
+        assert "secret_case" not in printed
+        assert "hunter2" not in printed
 
 
 def test_altered_controls_or_floors_invalidate_the_screen(capsys, tmp_path):
