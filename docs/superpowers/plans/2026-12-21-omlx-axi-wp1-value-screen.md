@@ -1327,7 +1327,7 @@ git commit -m "feat(worker): enforce independent groups and trial allowances"
 
 ## Task 7: Read real runner outcomes from JUnit
 
-This is the capture the archived evidence review asked for: trusted runner outcomes taken before any shell filtering. The parser reads only the runner's own `type` and `message` attributes and never the failure body. pytest writes no `type`; the message shapes in the test below were captured from pytest 9.1.1, including a bare `assert`, a setup error, and a failure followed by a teardown error as two sibling cases. Two pytest shapes always abstain because the exception type is only in the body: a module that fails to import is reported as `collection failure`, and a test with failing subtests carries a summary line.
+This is the capture the archived evidence review asked for: trusted runner outcomes taken before any shell filtering. The parser reads only the runner's own `type` and `message` attributes and never the failure body. pytest writes no `type`; the message shapes in the test below were captured from pytest 9.1.1, including a bare `assert`, a setup error, and a failure followed by a teardown error as two sibling cases. A module that fails to import is reported as `collection failure` and abstains, because its exception type is only in the body. Failing subtests are several failure children of one case, and each one votes.
 
 **Files:**
 - Create: `omlx/worker_eval/junit.py`
@@ -1448,8 +1448,20 @@ def test_setup_and_teardown_wrappers_name_the_exception():
     assert diagnostic_of('failed on teardown with "assert 1 == 2"') == "AssertionError"
 
 
-def test_free_text_before_a_colon_is_kept_whole():
+def test_free_text_is_kept_whole_and_a_wrapper_must_be_the_whole_message():
     assert diagnostic_of("got 1.5 rows: expected 2") == "got 1.5 rows"
+    assert diagnostic_of("collection failure") == "collection failure"
+    assert diagnostic_of('ValueError: failed on setup with "TimeoutError"') == "ValueError"
+
+
+def test_every_failure_child_of_one_case_votes():
+    xml = (
+        '<testsuite><testcase classname="t" name="subtests">'
+        '<failure message="AssertionError: 0 != 1"/>'
+        '<failure message="TimeoutError: slow"/></testcase></testsuite>'
+    )
+    (arrival,) = arrivals_from_junit(xml)
+    assert diagnostics(arrival) == ["AssertionError", "TimeoutError"]
 
 
 def test_the_same_name_in_two_classes_is_two_tests():
@@ -1570,7 +1582,7 @@ def _diagnostic(node) -> str:
 - [ ] **Step 4: Run the test to verify it passes**
 
 Run: `python -m pytest -q tests/test_worker_junit.py`
-Expected: PASS, `12 passed`
+Expected: PASS, `13 passed`
 
 - [ ] **Step 5: Commit**
 
@@ -2361,7 +2373,7 @@ git commit -m "test(worker): check the delegation fixtures against each other"
 - [ ] **Step 1: Check the whole package and its style**
 
 Run: `python -m pytest -q tests/test_worker_triage.py tests/test_worker_replay.py tests/test_worker_recovery.py tests/test_worker_credit.py tests/test_worker_bounds.py tests/test_worker_splits.py tests/test_worker_junit.py tests/test_worker_screen.py tests/test_worker_contract.py tests/test_worker_fixtures.py`
-Expected: PASS, `91 passed`
+Expected: PASS, `92 passed`
 
 Run: `python -m ruff check omlx/worker_triage.py omlx/worker_contract.py omlx/worker_eval tests/test_worker_triage.py tests/test_worker_replay.py tests/test_worker_recovery.py tests/test_worker_credit.py tests/test_worker_bounds.py tests/test_worker_splits.py tests/test_worker_junit.py tests/test_worker_screen.py tests/test_worker_contract.py tests/test_worker_fixtures.py`
 Expected: `All checks passed!`
@@ -2433,7 +2445,7 @@ git commit -m "docs(worker): record the offline value screen decision"
 
 WP1 is complete when all of the following hold:
 
-1. The 91 offline tests and the ruff check in Task 11 Step 1 pass on the committed tree.
+1. The 92 offline tests and the ruff check in Task 11 Step 1 pass on the committed tree.
 2. The ADR records a verdict from real runner outcomes. A verdict from synthetic controls alone does not close WP1.
 3. For `stop` or `inconclusive`, no later package starts. For `candidate`, the next action is a review that settles findings 2–7 above, then a WP2 plan in this format.
 
