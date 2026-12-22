@@ -20,6 +20,15 @@ SCREEN = json.loads(
 )
 FLOORS = SCREEN["thresholdsPercent"]
 ENOUGH_WORK = {"verifiedWork": Fraction(1, 4)}
+POPULATION = {
+    "A": 90_000,
+    "E": 80_000,
+    "maxAvoidable": 10_000,
+    "minOverhead": 2_000,
+    "answerRequired": 20,
+    "maxCredited": 5,
+}
+EVERY_FLOOR = ["total", "incremental", "verifiedWork"]
 
 
 def test_rules_can_explain_most_of_a_large_total_reduction():
@@ -34,9 +43,11 @@ def test_rules_can_explain_most_of_a_large_total_reduction():
 
 
 def test_every_synthetic_control_reproduces_its_recorded_decision():
+    assert len(SCREEN["controls"]) == 4
     for control in SCREEN["controls"]:
         assert screen_control(control, FLOORS) == {
             "optimisticB": control["expectedOptimisticB"],
+            "impossible": [],
             "misses": control["misses"],
             "unavailable": [],
         }, control["id"]
@@ -62,12 +73,38 @@ def test_zero_or_missing_baselines_are_unavailable_not_savings():
     assert unavailable(shares, FLOORS) == ["incremental"]
     assert misses(shares, FLOORS) == []
     assert recovery(None, 70, 68)["total"] is None
+    assert unavailable(recovery(100, 70, 60), FLOORS) == ["verifiedWork"]
+
+
+def test_impossible_inputs_block_every_floor():
+    assert screen_control(POPULATION | {"maxAvoidable": 100_000}, FLOORS) == {
+        "optimisticB": -18_000,
+        "impossible": ["maxAvoidable"],
+        "misses": [],
+        "unavailable": EVERY_FLOOR,
+    }
+    for change in ({"minOverhead": -1}, {"maxCredited": 500}):
+        outcome = screen_control(POPULATION | change, FLOORS)
+        assert outcome["impossible"] == list(change)
+        assert outcome["unavailable"] == EVERY_FLOOR
+
+
+def test_unknown_inputs_are_unavailable_not_errors():
+    assert screen_control(POPULATION | {"E": None}, FLOORS) == {
+        "optimisticB": None,
+        "impossible": [],
+        "misses": [],
+        "unavailable": ["total", "incremental"],
+    }
 
 
 def test_payback_needs_prices_and_a_positive_net_benefit():
     assert break_even_months(1000, 300, 50) == 4
+    assert break_even_months(1000, 12.5, 2.5) == 100
     assert break_even_months(1000, 150, 200) is NEVER
+    assert break_even_months(1000, 50, 50) is NEVER
     assert break_even_months(1000, None, 50) is None
+    assert break_even_months(-1, 300, 50) is None
 
 
 def test_a_cheaper_first_pass_loses_after_redo():
@@ -77,3 +114,4 @@ def test_a_cheaper_first_pass_loses_after_redo():
     assert delegated > baseline
     assert cost_per_success(19, 0) is None
     assert cost_per_success(None, 9) is None
+    assert cost_per_success(18.5, 9) == Fraction(37, 18)
