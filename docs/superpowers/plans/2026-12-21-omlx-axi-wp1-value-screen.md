@@ -1,0 +1,1962 @@
+# omlx-axi WP1 Offline Value Screen Implementation Plan
+
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+
+**Goal:** Decide from tested code and real runner outcomes, without running a model, whether local inference can add enough after deterministic rules to justify building the delegation runtime.
+
+**Architecture:** One dependency-free rules module (`omlx/worker_triage.py`), one contract validator (`omlx/worker_contract.py`) and a small standard-library package (`omlx/worker_eval/`) that replays rules, bounds recovery, credits arrivals, sizes the confirmation study and ingests JUnit output. A single command prints a payload-free verdict. Nothing here touches the server, scheduler, gateway or a GPU.
+
+**Tech Stack:** Python 3.11–3.13 standard library (`json`, `fractions`, `math`, `argparse`, `xml.etree`), pytest, ruff. No MLX, network or model.
+
+---
+
+**Status:** Executable now. This is the only package of the [2026-12-18 plan](2026-12-18-omlx-axi.md) that its own WP1 decision leaves unblocked: runtime work is on hold until a maintainer decides the target architecture. The [design](../specs/2026-12-16-omlx-axi-design.md) stays normative.
+
+## Why WP1 is replanned
+
+The 2026-12-18 plan states the M0.5 gate but cannot run it reproducibly:
+
+- Task 1A's screen is a 42-line script inside the plan. It has no file, test or command, and it prints `wrong` without failing on it.
+- The scorer that M0.5 needs (`omlx/eval/worker_outcomes.py`) is first created by Task 15C in WP6, after the runtime it is meant to justify.
+- Every passing number is synthetic. The archived evidence in `../omlx/omlx-*.json` records `structured_runner_result_markers_found: 0` and four `stop` decisions. No task produces a real population.
+- `omlx/eval/__init__.py` imports 17 modules, including every benchmark, so a "portable, offline" scorer placed there inherits their dependencies.
+
+This plan fixes those four defects and adds one decision rule the original lacks: **verified local work cannot exceed the share of arrivals that rules leave unresolved.** Rule resolutions earn no model credit, so if the frozen rules abstain on fewer than 25% of real failures the class cannot pass, and no inference is needed to know it.
+
+### What this plan replaces
+
+| 2026-12-18 plan | Here |
+| --- | --- |
+| Task 1A inline script | Tasks 1–3 and 8 |
+| Task 1: freeze the task contract, `qualification.json` and `worker_v1.json` | Tasks 9–10, which add the consuming tests those fixtures lack |
+| Task 15B: "apply the frozen rules" | Task 1; Task 15B later adds the checker to the same module |
+| Task 15C step 1 and Task 16A's arithmetic and decision tests | Tasks 3–5 |
+| Task 16: reject family overlap, verify sample sizes | Tasks 5–6 |
+| `omlx/eval/worker_outcomes.py`, `tests/test_worker_outcomes.py` | `omlx/worker_eval/`; later packages extend these modules |
+
+## Corrections the later package plans must carry
+
+Write one plan per work package, in this format, only when the preceding gate passes. Each must resolve the findings assigned to it before its first task.
+
+| # | Finding | Evidence | Required change | Package |
+| --- | --- | --- | --- | --- |
+| 1 | Steps are not executable | 199 unchecked steps, 12 code blocks, 18 new source modules of which two have any specified signature | Bite-sized steps with complete code, as below | All |
+| 2 | Anchors mix two trees | `_live_prefix_len`, `_publish_live_prefix` and `bypass_prefix_cache` are absent at `19d25029`; line numbers refer to `2dc5fa69`; reconciliation will move both | Write against the frozen reconciled SHA; anchor by symbol, not line | WP3 |
+| 3 | M1 adds production code before its own gate | Task 2 creates `omlx/worker_supervisor.py` while the milestone says "before production changes" | Keep probes under `tests/probes/` until the gate passes | WP2 |
+| 4 | Signing can block everything late | The signing identity is first needed in Task 2's build step | First step: `security find-identity -v -p codesigning`; no identity means stop | WP2 |
+| 5 | Per-job OS identity is unproven | A fresh restricted identity and container per job needs privileged provisioning that no task probes | Probe provisioning and teardown before the pipe exchange; record the privilege it needs | WP2 |
+| 6 | Caller authentication is by user ID | Operator, parent and other agents share one UID on a personal Mac; `getpeereid` cannot tell them apart | State the required OS accounts, or bind the peer's audit token and code signature and prove it in the probe | WP2, WP5 |
+| 7 | Deadlines ignore sleep and reboot | Cutoffs use "host monotonic nanoseconds"; hourly and daily windows must survive restart | Test a sleep mid-deadline in both runtimes; key durable windows to a clock that survives reboot | WP2, WP5 |
+| 8 | Two budget pairs | The contract fixes 256 tokens and 30 s; Task 11B's control uses 2,048 tokens and 120 s | Name the single pair M6 exercises; derive every fixture from it | WP5 |
+| 9 | Unknown outcome halts a one-principal deployment | One unresolved outcome blocks the job and the principal | Write the `omlx-operator reconcile` runbook and test it against sleep, server restart and a lost reply | WP5 |
+| 10 | Task order contradicts task numbers | 11A needs 11B's ledger and 15B's checker; 15A's test needs 15B; steps precede the file list in Tasks 3 and 11A; `launch-args.ts` and `omp.ts` are missing from the file map | Renumber by dependency; one file list per task | WP5, WP6 |
+| 11 | Real-parent gates cannot run in CI | Task 15A forbids test doubles and needs interactive approval | Manual runbook with an evidence template; keep it out of the pytest gate | WP6 |
+| 12 | T2 may be unreachable | See [Task 5](#task-5-bound-the-confirmation-study): at most 2 failed tasks in 149, 894 local invocations, 15 days at the personal caps, at least 598 adjudicated verifier proposals | Make T1-P the planned end state; write the T2 plan only if the measured population can supply the groups | WP7 |
+| 13 | "Worker" already means two other things | `tests/test_eval_worker_pool.py`, `tests/test_cluster_inference_worker.py` | Decide the prefix once before WP2 adds twenty more files | WP2 |
+| 14 | Two scorers will drift | `mlx-bench-axi` specifies a shared Rust scorer; this repository scores in Python | Treat `tests/fixtures/worker/` as the conformance corpus that every scorer must reproduce | WP7 |
+
+## File structure
+
+| File | Responsibility |
+| --- | --- |
+| `omlx/worker_triage.py` | Frozen rules: one category or an abstention. Arm D and, later, the pre-dispatch route |
+| `omlx/worker_contract.py` | Refuse any task contract but the approved one; list why a qualification record is incomplete |
+| `omlx/worker_eval/__init__.py` | Package marker. Imports nothing |
+| `omlx/worker_eval/replay.py` | Replay rules over a labeled manifest; compute the local work ceiling |
+| `omlx/worker_eval/recovery.py` | Total, rules and incremental recovery; optimistic B; payback; cost per success |
+| `omlx/worker_eval/credit.py` | One credit per parent arrival; checker rates against withheld truth |
+| `omlx/worker_eval/bounds.py` | Wilson and exact bounds; the sample and calendar cost of confirmation |
+| `omlx/worker_eval/splits.py` | Independent groups per split; reasons a trial policy cannot fund live work |
+| `omlx/worker_eval/junit.py` | Trusted JUnit output to rule events, one arrival per failed test |
+| `omlx/worker_eval/screen.py` | The WP1 command and its verdict |
+| `tests/test_worker_*.py` | One test file per module, plus `tests/test_worker_fixtures.py` for fixture integrity |
+
+Each module is written whole in one task. No task edits another task's module.
+
+## Working convention
+
+Run every command from the repository root inside the development environment (`make dev-no-kernels`). The system `python3` on the design Mac is 3.15, outside the supported `>=3.11,<3.14`. The new modules use only the standard library, but `tests/conftest.py` imports `mlx.core`, so pytest collects these tests only where MLX is installed.
+
+For a new module the intended first failure is `ModuleNotFoundError` naming that module. Any other collection error, such as a syntax error or a missing fixture, is not the intended failure: fix the test first. Commit after each green task. Never commit runner output, population files or screen results.
+
+## Task 0: Pin the synthetic fixtures
+
+**Files:**
+- Commit: `tests/fixtures/worker_v1.json`, `tests/fixtures/worker/manifest.json`, `tests/fixtures/worker/oracles.json`, `tests/fixtures/worker/contracts/triage.json`, `tests/fixtures/worker/contracts/qualification.json`, `tests/fixtures/worker/economics/screen.json`
+
+- [ ] **Step 1: Confirm the six fixtures exist and parse**
+
+Run: `python -c "import json,pathlib; [json.loads(p.read_text()) for p in [pathlib.Path('tests/fixtures/worker_v1.json'), *pathlib.Path('tests/fixtures/worker').rglob('*.json')]]; print('ok')"`
+Expected: `ok`
+
+- [ ] **Step 2: Commit them unchanged**
+
+```sh
+git add tests/fixtures/worker_v1.json tests/fixtures/worker
+git commit -m "test(worker): add synthetic delegation fixtures"
+```
+
+## Task 1: Classify with frozen rules only
+
+**Files:**
+- Create: `omlx/worker_triage.py`
+- Test: `tests/test_worker_triage.py`
+
+- [ ] **Step 1: Write the failing test**
+
+```python title="tests/test_worker_triage.py"
+# SPDX-License-Identifier: Apache-2.0
+"""Rules-only triage (arm D): resolve only on one recognized failure cause."""
+
+from omlx.worker_triage import classify_by_rules
+
+RULES = {
+    "state": "failed",
+    "exactMatches": {
+        "AssertionError": "assertion",
+        "TimeoutError": "timeout",
+        "ModuleNotFoundError": "dependency",
+    },
+}
+
+
+def classify(events, test):
+    return classify_by_rules(events, test=test, rules=RULES)
+
+
+def test_single_recognized_failure_resolves():
+    assert classify([("sum", "failed", "AssertionError")], "sum") == "assertion"
+
+
+def test_repeated_same_cause_resolves():
+    events = [("sort", "failed", "AssertionError")] * 2
+    assert classify(events, "sort") == "assertion"
+
+
+def test_conflicting_causes_abstain():
+    events = [
+        ("fetch", "failed", "AssertionError"),
+        ("fetch", "failed", "TimeoutError"),
+    ]
+    assert classify(events, "fetch") is None
+
+
+def test_unrecognized_diagnostic_abstains_even_beside_a_known_one():
+    events = [
+        ("rows", "failed", "expected three rows"),
+        ("rows", "failed", "AssertionError"),
+    ]
+    assert classify(events, "rows") is None
+    assert classify(events[:1], "rows") is None
+
+
+def test_other_tests_and_non_failed_states_do_not_vote():
+    events = [
+        ("slow", "passed", "TimeoutError"),
+        ("parser", "stdout", "Report TimeoutError"),
+        ("auth", "failed", "AssertionError"),
+        ("count", "failed", "ModuleNotFoundError"),
+    ]
+    assert classify(events, "count") == "dependency"
+
+
+def test_no_failed_event_for_the_test_abstains():
+    assert classify([("other", "failed", "AssertionError")], "missing") is None
+```
+
+- [ ] **Step 2: Run the test to verify it fails**
+
+Run: `python -m pytest -q tests/test_worker_triage.py`
+Expected: FAIL with `ModuleNotFoundError: No module named 'omlx.worker_triage'`
+
+- [ ] **Step 3: Write the implementation**
+
+```python title="omlx/worker_triage.py"
+# SPDX-License-Identifier: Apache-2.0
+"""Deterministic CI failure rules: arm D and the pre-dispatch route.
+
+Pure and offline. A rule result is never a model completion.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterable, Mapping, Sequence
+
+
+def classify_by_rules(
+    events: Iterable[Sequence[str]], *, test: str, rules: Mapping
+) -> str | None:
+    """Return the one recognized category for ``test``, else ``None``.
+
+    Only events for ``test`` in the rules' failing state vote. An
+    unrecognized diagnostic votes ``None``, so it blocks a resolution
+    instead of being ignored. No vote or a split vote abstains.
+    """
+    votes = {
+        rules["exactMatches"].get(diagnostic)
+        for name, state, diagnostic in events
+        if name == test and state == rules["state"]
+    }
+    return votes.pop() if len(votes) == 1 else None
+```
+
+- [ ] **Step 4: Run the test to verify it passes**
+
+Run: `python -m pytest -q tests/test_worker_triage.py`
+Expected: PASS, `6 passed`
+
+- [ ] **Step 5: Commit**
+
+```sh
+git add omlx/worker_triage.py tests/test_worker_triage.py
+git commit -m "feat(worker): classify CI failures with frozen rules only"
+```
+
+## Task 2: Replay arm D and compute the local work ceiling
+
+**Files:**
+- Create: `omlx/worker_eval/__init__.py`, `omlx/worker_eval/replay.py`
+- Test: `tests/test_worker_replay.py`
+
+- [ ] **Step 1: Write the failing test**
+
+```python title="tests/test_worker_replay.py"
+# SPDX-License-Identifier: Apache-2.0
+"""Replaying rules over the development controls and scoring the replay."""
+
+import json
+from fractions import Fraction
+from pathlib import Path
+
+import pytest
+
+from omlx.worker_eval.replay import expand_case, replay_manifest, summarize
+
+FIXTURES = Path(__file__).parent / "fixtures" / "worker"
+
+
+def load(name):
+    return json.loads((FIXTURES / name).read_text())
+
+
+def test_development_controls_replay_matches_scorer_only_labels():
+    summary = summarize(
+        replay_manifest(load("manifest.json")),
+        load("oracles.json")["classification"],
+    )
+    assert summary == {
+        "arrivals": 15,
+        "resolved": 9,
+        "wrong": 0,
+        "abstained": 6,
+        "localWorkCeiling": Fraction(2, 5),
+    }
+
+
+def test_padding_is_inserted_at_the_declared_position_and_never_votes():
+    manifest = load("manifest.json")
+    case = next(c for c in manifest["classification"] if c["group"] == "early-error")
+    events = expand_case(case, manifest["padding"])
+    assert len(events) == 1 + manifest["padding"]["copiesPerLongCase"]
+    assert events[0] == case["events"][0]
+    assert replay_manifest(manifest)["early-error"] == "dependency"
+
+
+def test_a_wrong_rule_is_counted_not_hidden():
+    results = {"a": "timeout", "b": None, "c": "assertion"}
+    truth = {"a": "assertion", "b": "other", "c": "assertion"}
+    assert summarize(results, truth) == {
+        "arrivals": 3,
+        "resolved": 1,
+        "wrong": 1,
+        "abstained": 1,
+        "localWorkCeiling": Fraction(1, 3),
+    }
+
+
+def test_label_coverage_mismatch_and_duplicate_groups_are_errors():
+    with pytest.raises(ValueError, match="different groups"):
+        summarize({"a": None}, {"b": "other"})
+    manifest = load("manifest.json")
+    manifest["classification"].append(manifest["classification"][0])
+    with pytest.raises(ValueError, match="duplicate group"):
+        replay_manifest(manifest)
+
+
+def test_no_arrivals_has_no_ceiling():
+    assert summarize({}, {})["localWorkCeiling"] is None
+```
+
+- [ ] **Step 2: Run the test to verify it fails**
+
+Run: `python -m pytest -q tests/test_worker_replay.py`
+Expected: FAIL with `ModuleNotFoundError: No module named 'omlx.worker_eval'`
+
+- [ ] **Step 3: Write the implementation**
+
+```python title="omlx/worker_eval/__init__.py"
+# SPDX-License-Identifier: Apache-2.0
+"""Offline, payload-free evaluation of local delegation. Standard library only."""
+```
+
+```python title="omlx/worker_eval/replay.py"
+# SPDX-License-Identifier: Apache-2.0
+"""Replay arm D over labeled arrivals and bound what inference can add."""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from fractions import Fraction
+
+from omlx.worker_triage import classify_by_rules
+
+
+def expand_case(case: Mapping, padding: Mapping) -> list:
+    """Return a case's events with its unrelated padding inserted."""
+    events = list(case["events"])
+    if "padAt" in case:
+        at = case["padAt"]
+        events[at:at] = [padding["unit"]] * padding["copiesPerLongCase"]
+    return events
+
+
+def replay_manifest(manifest: Mapping) -> dict[str, str | None]:
+    """Classify every manifest case with the frozen rules only."""
+    results: dict[str, str | None] = {}
+    for case in manifest["classification"]:
+        if case["group"] in results:
+            raise ValueError(f"duplicate group: {case['group']}")
+        events = expand_case(case, manifest.get("padding", {}))
+        results[case["group"]] = classify_by_rules(
+            events, test=case["test"], rules=manifest["rules"]
+        )
+    return results
+
+
+def summarize(results: Mapping[str, str | None], truth: Mapping[str, str]) -> dict:
+    """Score a rules replay against scorer-only labels.
+
+    ``localWorkCeiling`` is the largest share of answer-required arrivals
+    that local inference could ever be credited with. Rule resolutions
+    earn no model credit, so only abstentions remain.
+    """
+    if results.keys() != truth.keys():
+        raise ValueError("replay and labels cover different groups")
+    arrivals = len(results)
+    abstained = sum(value is None for value in results.values())
+    wrong = sum(
+        value is not None and value != truth[group]
+        for group, value in results.items()
+    )
+    return {
+        "arrivals": arrivals,
+        "resolved": arrivals - abstained - wrong,
+        "wrong": wrong,
+        "abstained": abstained,
+        "localWorkCeiling": Fraction(abstained, arrivals) if arrivals else None,
+    }
+```
+
+- [ ] **Step 4: Run the test to verify it passes**
+
+Run: `python -m pytest -q tests/test_worker_replay.py`
+Expected: PASS, `5 passed`
+
+- [ ] **Step 5: Commit**
+
+```sh
+git add omlx/worker_eval/__init__.py omlx/worker_eval/replay.py tests/test_worker_replay.py
+git commit -m "feat(worker): replay rules and bound credited local work"
+```
+
+## Task 3: Measure recovery against both baselines
+
+Total recovery is `1 - B/A`, the rules' share is `1 - E/A` and what inference adds is `1 - B/E`. They are not additive. Fractions keep the exact-floor cases exact.
+
+**Files:**
+- Create: `omlx/worker_eval/recovery.py`
+- Test: `tests/test_worker_recovery.py`
+
+- [ ] **Step 1: Write the failing test**
+
+```python title="tests/test_worker_recovery.py"
+# SPDX-License-Identifier: Apache-2.0
+"""Recovery against the current parent (A) and rules plus parent (E)."""
+
+import json
+from fractions import Fraction
+from pathlib import Path
+
+from omlx.worker_eval.recovery import (
+    NEVER,
+    break_even_months,
+    cost_per_success,
+    misses,
+    recovery,
+    screen_control,
+    unavailable,
+)
+
+SCREEN = json.loads(
+    (Path(__file__).parent / "fixtures/worker/economics/screen.json").read_text()
+)
+FLOORS = SCREEN["thresholdsPercent"]
+ENOUGH_WORK = {"verifiedWork": Fraction(1, 4)}
+
+
+def test_rules_can_explain_most_of_a_large_total_reduction():
+    shares = recovery(100_000, 70_000, 68_000)
+    assert shares == {
+        "total": Fraction(8, 25),
+        "rules": Fraction(3, 10),
+        "incremental": Fraction(1, 35),
+    }
+    assert round(float(shares["incremental"]) * 100, 2) == 2.86
+    assert misses(shares | ENOUGH_WORK, FLOORS) == ["incremental"]
+
+
+def test_every_synthetic_control_reproduces_its_recorded_decision():
+    for control in SCREEN["controls"]:
+        assert screen_control(control, FLOORS) == {
+            "optimisticB": control["expectedOptimisticB"],
+            "misses": control["misses"],
+            "unavailable": [],
+        }, control["id"]
+
+
+def test_the_exact_floor_passes_and_one_token_more_fails():
+    exact = recovery(90_000, 80_000, 72_000) | ENOUGH_WORK
+    assert misses(exact, FLOORS) == []
+    short = recovery(90_000, 80_000, 72_001) | ENOUGH_WORK
+    assert misses(short, FLOORS) == ["total", "incremental"]
+
+
+def test_a_negative_gain_is_a_miss_not_an_error():
+    shares = recovery(10_000, 9_500, 10_000)
+    assert shares["total"] == 0
+    assert shares["incremental"] < 0
+    assert misses(shares | ENOUGH_WORK, FLOORS) == ["total", "incremental"]
+
+
+def test_zero_or_missing_baselines_are_unavailable_not_savings():
+    shares = recovery(100, 0, 0) | ENOUGH_WORK
+    assert shares["incremental"] is None
+    assert unavailable(shares, FLOORS) == ["incremental"]
+    assert misses(shares, FLOORS) == []
+    assert recovery(None, 70, 68)["total"] is None
+
+
+def test_payback_needs_prices_and_a_positive_net_benefit():
+    assert break_even_months(1000, 300, 50) == 4
+    assert break_even_months(1000, 150, 200) is NEVER
+    assert break_even_months(1000, None, 50) is None
+
+
+def test_a_cheaper_first_pass_loses_after_redo():
+    baseline = cost_per_success(18, 9)
+    delegated = cost_per_success(15 + 4, 9)
+    assert (baseline, delegated) == (2, Fraction(19, 9))
+    assert delegated > baseline
+    assert cost_per_success(19, 0) is None
+    assert cost_per_success(None, 9) is None
+```
+
+- [ ] **Step 2: Run the test to verify it fails**
+
+Run: `python -m pytest -q tests/test_worker_recovery.py`
+Expected: FAIL with `ModuleNotFoundError: No module named 'omlx.worker_eval.recovery'`
+
+- [ ] **Step 3: Write the implementation**
+
+```python title="omlx/worker_eval/recovery.py"
+# SPDX-License-Identifier: Apache-2.0
+"""Capacity recovery against the current parent (A) and rules plus parent (E).
+
+``None`` always means unavailable. It is never zero and never a pass.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from fractions import Fraction
+
+NEVER = "never"
+
+
+def ratio(numerator, denominator) -> Fraction | None:
+    """Exact ratio, or ``None`` when the denominator cannot support one."""
+    if numerator is None or denominator is None or denominator <= 0:
+        return None
+    return Fraction(numerator, denominator)
+
+
+def recovery(a, e, b) -> dict[str, Fraction | None]:
+    """Total (1 - B/A), rules (1 - E/A) and incremental (1 - B/E) recovery."""
+
+    def saved(base, used):
+        if base is None or used is None or base <= 0:
+            return None
+        return Fraction(base - used, base)
+
+    return {"total": saved(a, b), "rules": saved(a, e), "incremental": saved(e, b)}
+
+
+def optimistic_b(e, max_avoidable, min_overhead):
+    """Best case for B: E less all avoidable work plus the least new overhead."""
+    return e - max_avoidable + min_overhead
+
+
+def misses(shares: Mapping, floors_percent: Mapping[str, int]) -> list[str]:
+    """Evaluated shares below their floor, in floor order."""
+    return [
+        name
+        for name, floor in floors_percent.items()
+        if shares.get(name) is not None and shares[name] * 100 < floor
+    ]
+
+
+def unavailable(shares: Mapping, floors_percent: Mapping[str, int]) -> list[str]:
+    """Floors that cannot be evaluated. Each one blocks a pass."""
+    return [name for name in floors_percent if shares.get(name) is None]
+
+
+def screen_control(control: Mapping, floors_percent: Mapping[str, int]) -> dict:
+    """Apply the floors to the most favorable outcome a population allows."""
+    b = optimistic_b(control["E"], control["maxAvoidable"], control["minOverhead"])
+    shares = recovery(control["A"], control["E"], b)
+    shares["verifiedWork"] = ratio(control["maxCredited"], control["answerRequired"])
+    return {
+        "optimisticB": b,
+        "misses": misses(shares, floors_percent),
+        "unavailable": unavailable(shares, floors_percent),
+    }
+
+
+def break_even_months(build_cost, monthly_benefit, monthly_ongoing):
+    """Months to repay the build cost.
+
+    ``None`` when a price is unknown, so no monetary claim is made.
+    ``NEVER`` when the monthly net benefit is not positive.
+    """
+    if None in (build_cost, monthly_benefit, monthly_ongoing):
+        return None
+    net = monthly_benefit - monthly_ongoing
+    return Fraction(build_cost, net) if net > 0 else NEVER
+
+
+def cost_per_success(spend, successes) -> Fraction | None:
+    """All workflow spend, failures and redo included, per correct on-time result."""
+    return ratio(spend, successes)
+```
+
+- [ ] **Step 4: Run the test to verify it passes**
+
+Run: `python -m pytest -q tests/test_worker_recovery.py`
+Expected: PASS, `7 passed`
+
+- [ ] **Step 5: Commit**
+
+```sh
+git add omlx/worker_eval/recovery.py tests/test_worker_recovery.py
+git commit -m "feat(worker): score recovery against parent and rules baselines"
+```
+
+## Task 4: Credit each arrival once and audit the checker
+
+**Files:**
+- Create: `omlx/worker_eval/credit.py`
+- Test: `tests/test_worker_credit.py`
+
+- [ ] **Step 1: Write the failing test**
+
+```python title="tests/test_worker_credit.py"
+# SPDX-License-Identifier: Apache-2.0
+"""Verified local work per parent arrival, and checker rates."""
+
+from fractions import Fraction
+
+import pytest
+
+from omlx.worker_eval.credit import credited_arrivals, verifier_rates
+
+
+def arrival(**flags):
+    base = {
+        "answerRequired": True,
+        "eligible": True,
+        "rulesResolved": False,
+        "resolution": False,
+        "contribution": False,
+    }
+    return base | flags
+
+
+def test_one_credit_per_arrival_over_all_answer_required_arrivals():
+    arrivals = (
+        [arrival(eligible=False)] * 8
+        + [arrival(resolution=True, contribution=True)]
+        + [arrival(resolution=True)] * 2
+        + [arrival(contribution=True)] * 2
+        + [arrival()] * 7
+    )
+    assert len(arrivals) == 20
+    assert credited_arrivals(arrivals) == {
+        "answerRequired": 20,
+        "resolutions": 3,
+        "contributions": 2,
+        "credited": 5,
+        "verifiedWork": Fraction(1, 4),
+    }
+
+
+def test_expected_refusals_are_outside_the_denominator():
+    arrivals = [arrival(resolution=True), arrival(answerRequired=False)]
+    assert credited_arrivals(arrivals)["verifiedWork"] == 1
+
+
+def test_rules_or_ineligible_work_cannot_earn_model_credit():
+    for flags in (
+        {"eligible": False, "resolution": True},
+        {"rulesResolved": True, "contribution": True},
+    ):
+        with pytest.raises(ValueError, match="without a model completion"):
+            credited_arrivals([arrival(**flags)])
+
+
+def test_no_answer_required_arrivals_is_unavailable():
+    assert credited_arrivals([])["verifiedWork"] is None
+
+
+def test_verifier_rates_use_their_own_denominators():
+    rates = verifier_rates(ta=99, fa=1, tr=199, fr=11)
+    assert rates == {
+        "precision": Fraction(99, 100),
+        "escape": Fraction(1, 200),
+        "correctAcceptance": Fraction(9, 10),
+    }
+    assert rates["correctAcceptance"] < Fraction(95, 100)
+
+
+def test_empty_verifier_denominators_are_unavailable_not_perfect():
+    assert verifier_rates(ta=0, fa=0, tr=0, fr=0) == {
+        "precision": None,
+        "escape": None,
+        "correctAcceptance": None,
+    }
+    assert verifier_rates(ta=5, fa=0, tr=0, fr=0)["escape"] is None
+```
+
+- [ ] **Step 2: Run the test to verify it fails**
+
+Run: `python -m pytest -q tests/test_worker_credit.py`
+Expected: FAIL with `ModuleNotFoundError: No module named 'omlx.worker_eval.credit'`
+
+- [ ] **Step 3: Write the implementation**
+
+```python title="omlx/worker_eval/credit.py"
+# SPDX-License-Identifier: Apache-2.0
+"""Credit each parent arrival once and audit the checker against withheld truth."""
+
+from __future__ import annotations
+
+from collections.abc import Iterable, Mapping
+
+from omlx.worker_eval.recovery import ratio
+
+
+def credited_arrivals(arrivals: Iterable[Mapping]) -> dict:
+    """Verified local work over all answer-required arrivals.
+
+    One credit per arrival; a resolution takes precedence over a
+    contribution. Ineligible arrivals stay in the denominator. Expected
+    refusals are outside it. Work that never reached the model cannot
+    carry model credit.
+    """
+    required = resolutions = contributions = 0
+    for item in arrivals:
+        claimed = item["resolution"] or item["contribution"]
+        if claimed and (not item["eligible"] or item["rulesResolved"]):
+            raise ValueError("credit claimed without a model completion")
+        if not item["answerRequired"]:
+            continue
+        required += 1
+        if item["resolution"]:
+            resolutions += 1
+        elif item["contribution"]:
+            contributions += 1
+    credited = resolutions + contributions
+    return {
+        "answerRequired": required,
+        "resolutions": resolutions,
+        "contributions": contributions,
+        "credited": credited,
+        "verifiedWork": ratio(credited, required),
+    }
+
+
+def verifier_rates(*, ta: int, fa: int, tr: int, fr: int) -> dict:
+    """Checker quality from acceptance crossed with withheld correctness.
+
+    ``ta`` correct and accepted, ``fa`` incorrect and accepted,
+    ``tr`` incorrect and rejected, ``fr`` correct and rejected.
+    """
+    return {
+        "precision": ratio(ta, ta + fa),
+        "escape": ratio(fa, fa + tr),
+        "correctAcceptance": ratio(ta, ta + fr),
+    }
+```
+
+- [ ] **Step 4: Run the test to verify it passes**
+
+Run: `python -m pytest -q tests/test_worker_credit.py`
+Expected: PASS, `6 passed`
+
+- [ ] **Step 5: Commit**
+
+```sh
+git add omlx/worker_eval/credit.py tests/test_worker_credit.py
+git commit -m "feat(worker): credit arrivals once and rate the checker"
+```
+
+## Task 5: Bound the confirmation study
+
+These numbers decide whether general production (T2) is reachable at all. With three runs per task and all three required to pass, 149 tasks tolerate 2 failures, which needs about 99.55% per-run success. One observed harm raises the minimum from 149 groups to 236. At the personal caps of 12 invocations an hour and 60 a day, the 894 local invocations of arms B and C take at least 75 operator-opened hours across 15 days. The checker separately needs 299 accepted findings with none incorrect, 299 incorrect proposals with none accepted and 59 correct proposals all accepted.
+
+**Files:**
+- Create: `omlx/worker_eval/bounds.py`
+- Test: `tests/test_worker_bounds.py`
+
+- [ ] **Step 1: Write the failing test**
+
+```python title="tests/test_worker_bounds.py"
+# SPDX-License-Identifier: Apache-2.0
+"""Confidence bounds behind the confirmation gates, and what they cost."""
+
+import pytest
+
+from omlx.worker_eval.bounds import (
+    confirmation_load,
+    exact_lower,
+    exact_upper,
+    min_n,
+    min_successes,
+    required_run_success,
+    wilson_lower,
+)
+
+
+def test_zero_event_minimums_match_the_design():
+    assert min_n(0.02) == 149
+    assert min_n(0.01) == 299
+    assert exact_upper(0, 148) >= 0.02 > exact_upper(0, 149)
+    assert exact_upper(0, 298) >= 0.01 > exact_upper(0, 299)
+
+
+def test_exact_upper_matches_the_closed_form_and_its_edges():
+    assert exact_upper(0, 149) == pytest.approx(1 - 0.05 ** (1 / 149), abs=1e-12)
+    assert exact_upper(149, 149) == 1.0
+    assert exact_upper(0, 0) is None
+
+
+def test_each_observed_harm_raises_the_required_sample():
+    assert exact_upper(1, 149) > 0.02
+    assert min_n(0.02, events=1) == 236
+    assert min_n(0.02, events=2) == 313
+
+
+def test_wilson_lower_matches_the_design_example():
+    assert wilson_lower(10, 10) == pytest.approx(0.7225, abs=1e-4)
+    assert wilson_lower(0, 0) is None
+
+
+def test_confirmation_tolerates_two_failed_tasks_in_149():
+    assert min_successes(149, 0.95) == 147
+    assert wilson_lower(146, 149) < 0.95 <= wilson_lower(147, 149)
+    assert required_run_success(149, 0.95, repeats=3) == pytest.approx(0.9955, abs=1e-4)
+
+
+def test_correct_acceptance_needs_59_proposals_all_accepted():
+    assert exact_lower(59, 59) >= 0.95 > exact_lower(58, 58)
+
+
+def test_confirmation_load_under_the_personal_caps():
+    load = confirmation_load(
+        groups=149, repeats=3, arms=5, local_arms=2, per_hour=12, per_day=60
+    )
+    assert load == {
+        "armObservations": 2235,
+        "maxLocalInvocations": 894,
+        "minOperatorHours": 75,
+        "minDays": 15,
+    }
+```
+
+- [ ] **Step 2: Run the test to verify it fails**
+
+Run: `python -m pytest -q tests/test_worker_bounds.py`
+Expected: FAIL with `ModuleNotFoundError: No module named 'omlx.worker_eval.bounds'`
+
+- [ ] **Step 3: Write the implementation**
+
+```python title="omlx/worker_eval/bounds.py"
+# SPDX-License-Identifier: Apache-2.0
+"""Exact and Wilson bounds for the confirmation gates, and their sample cost.
+
+Every count is of independent groups, never of repeats or variants.
+"""
+
+from __future__ import annotations
+
+from math import ceil, sqrt
+
+Z_TWO_SIDED_95 = 1.959963984540054
+
+
+def wilson_lower(successes: int, n: int, z: float = Z_TWO_SIDED_95) -> float | None:
+    """Lower end of the two-sided 95% Wilson interval."""
+    if n <= 0:
+        return None
+    p = successes / n
+    centre = p + z * z / (2 * n)
+    spread = z * sqrt(p * (1 - p) / n + z * z / (4 * n * n))
+    return (centre - spread) / (1 + z * z / n)
+
+
+def _at_most(events: int, n: int, p: float) -> float:
+    """P(X <= events) for X ~ Binomial(n, p), with 0 < p < 1."""
+    term = (1 - p) ** n
+    total = term
+    for i in range(events):
+        term *= (n - i) / (i + 1) * p / (1 - p)
+        total += term
+    return total
+
+
+def exact_upper(events: int, n: int, alpha: float = 0.05) -> float | None:
+    """One-sided exact (Clopper-Pearson) upper bound on an event rate."""
+    if n <= 0:
+        return None
+    if events >= n:
+        return 1.0
+    low, high = 0.0, 1.0
+    for _ in range(60):
+        mid = (low + high) / 2
+        if _at_most(events, n, mid) > alpha:
+            low = mid
+        else:
+            high = mid
+    return high
+
+
+def exact_lower(successes: int, n: int, alpha: float = 0.05) -> float | None:
+    """One-sided exact lower bound on a success rate."""
+    upper = exact_upper(n - successes, n, alpha)
+    return None if upper is None else 1 - upper
+
+
+def min_n(ceiling: float, events: int = 0, alpha: float = 0.05) -> int:
+    """Fewest independent groups whose exact upper bound is below ``ceiling``."""
+    n = events + 1
+    while exact_upper(events, n, alpha) >= ceiling:
+        n += 1
+    return n
+
+
+def min_successes(n: int, floor: float) -> int | None:
+    """Fewest successes of ``n`` whose Wilson lower bound reaches ``floor``."""
+    for successes in range(n + 1):
+        if wilson_lower(successes, n) >= floor:
+            return successes
+    return None
+
+
+def required_run_success(n: int, floor: float, *, repeats: int) -> float | None:
+    """Per-run success an all-repeats-pass endpoint needs, for independent runs."""
+    needed = min_successes(n, floor)
+    return None if needed is None else (needed / n) ** (1 / repeats)
+
+
+def confirmation_load(
+    *, groups: int, repeats: int, arms: int, local_arms: int, per_hour: int, per_day: int
+) -> dict:
+    """Observations to collect and the calendar floor the invocation caps impose."""
+    local = groups * repeats * local_arms
+    return {
+        "armObservations": groups * repeats * arms,
+        "maxLocalInvocations": local,
+        "minOperatorHours": ceil(local / per_hour),
+        "minDays": ceil(local / per_day),
+    }
+```
+
+- [ ] **Step 4: Run the test to verify it passes**
+
+Run: `python -m pytest -q tests/test_worker_bounds.py`
+Expected: PASS, `7 passed`
+
+- [ ] **Step 5: Commit**
+
+```sh
+git add omlx/worker_eval/bounds.py tests/test_worker_bounds.py
+git commit -m "feat(worker): bound and size the confirmation study"
+```
+
+## Task 6: Keep related work in one group and one split
+
+**Files:**
+- Create: `omlx/worker_eval/splits.py`
+- Test: `tests/test_worker_splits.py`
+
+- [ ] **Step 1: Write the failing test**
+
+```python title="tests/test_worker_splits.py"
+# SPDX-License-Identifier: Apache-2.0
+"""Independence units, split leakage and the live-trial allowance."""
+
+import json
+from pathlib import Path
+
+import pytest
+
+from omlx.worker_eval.splits import independent_groups, live_trial_blockers
+
+SCREEN = json.loads(
+    (Path(__file__).parent / "fixtures/worker/economics/screen.json").read_text()
+)
+SPLITS = SCREEN["trialPolicy"]["splits"]
+
+
+def test_ten_rewrites_of_one_incident_are_one_group():
+    items = [
+        {"group": "incident-1", "split": "confirmation", "variant": i}
+        for i in range(10)
+    ]
+    assert independent_groups(items, SPLITS)["confirmation"] == 1
+
+
+def test_groups_are_counted_per_split_in_declared_order():
+    items = [
+        {"group": "a", "split": "development"},
+        {"group": "b", "split": "development"},
+        {"group": "c", "split": "shadow"},
+    ]
+    assert independent_groups(items, SPLITS) == {
+        "shadow": 1,
+        "workflow-screen": 0,
+        "development": 2,
+        "held-out-pilot": 0,
+        "confirmation": 0,
+    }
+
+
+def test_a_group_in_two_splits_is_leakage():
+    items = [
+        {"group": "a", "split": "development"},
+        {"group": "a", "split": "confirmation"},
+    ]
+    with pytest.raises(ValueError, match="spans development and confirmation"):
+        independent_groups(items, SPLITS)
+
+
+def test_an_undeclared_split_is_rejected():
+    with pytest.raises(ValueError, match="undeclared split"):
+        independent_groups([{"group": "a", "split": "tuning"}], SPLITS)
+
+
+def test_the_synthetic_policy_cannot_fund_live_work():
+    assert live_trial_blockers(SCREEN["trialPolicy"]) == ["not_authorized", "no_expiry"]
+
+
+def test_an_unset_limit_blocks_even_when_authorized():
+    policy = {
+        "liveAuthorized": True,
+        "expiresAt": "2027-01-31T00:00:00Z",
+        "limits": {"frontierTokens": 1000, "billedSpend": 0, "energyWh": None},
+    }
+    assert live_trial_blockers(policy) == [
+        "unset_limit:generatedTokens",
+        "unset_limit:occupiedSlotSeconds",
+        "unset_limit:energyWh",
+        "unset_limit:reviewHours",
+        "unset_limit:failedTrials",
+    ]
+```
+
+- [ ] **Step 2: Run the test to verify it fails**
+
+Run: `python -m pytest -q tests/test_worker_splits.py`
+Expected: FAIL with `ModuleNotFoundError: No module named 'omlx.worker_eval.splits'`
+
+- [ ] **Step 3: Write the implementation**
+
+```python title="omlx/worker_eval/splits.py"
+# SPDX-License-Identifier: Apache-2.0
+"""Keep related work in one independent group and one split."""
+
+from __future__ import annotations
+
+from collections.abc import Iterable, Mapping, Sequence
+
+LIVE_LIMITS = (
+    "frontierTokens",
+    "billedSpend",
+    "generatedTokens",
+    "occupiedSlotSeconds",
+    "energyWh",
+    "reviewHours",
+    "failedTrials",
+)
+
+
+def independent_groups(items: Iterable[Mapping], splits: Sequence[str]) -> dict[str, int]:
+    """Count independent groups per split, in declared split order.
+
+    Every variant, rewrite and repeat of one root incident shares its
+    group, and a group belongs to exactly one split.
+    """
+    home: dict[str, str] = {}
+    for item in items:
+        group, split = item["group"], item["split"]
+        if split not in splits:
+            raise ValueError(f"undeclared split: {split}")
+        if home.setdefault(group, split) != split:
+            raise ValueError(f"a group spans {home[group]} and {split}")
+    counts = dict.fromkeys(splits, 0)
+    for split in home.values():
+        counts[split] += 1
+    return counts
+
+
+def live_trial_blockers(policy: Mapping) -> list[str]:
+    """Reasons a trial policy cannot fund live work. Empty means it can.
+
+    A zero limit is a real cap. A missing or null limit is unknown, and
+    unknown is never treated as unlimited.
+    """
+    blockers = []
+    if policy.get("liveAuthorized") is not True:
+        blockers.append("not_authorized")
+    if policy.get("expiresAt") is None:
+        blockers.append("no_expiry")
+    limits = policy.get("limits", {})
+    blockers += [f"unset_limit:{name}" for name in LIVE_LIMITS if limits.get(name) is None]
+    return blockers
+```
+
+- [ ] **Step 4: Run the test to verify it passes**
+
+Run: `python -m pytest -q tests/test_worker_splits.py`
+Expected: PASS, `6 passed`
+
+- [ ] **Step 5: Commit**
+
+```sh
+git add omlx/worker_eval/splits.py tests/test_worker_splits.py
+git commit -m "feat(worker): enforce independent groups and trial allowances"
+```
+
+## Task 7: Read real runner outcomes from JUnit
+
+This is the capture the archived evidence review asked for: trusted runner outcomes taken before any shell filtering. The parser reads only the runner's own `type` and `message` attributes and never the failure body.
+
+**Files:**
+- Create: `omlx/worker_eval/junit.py`
+- Test: `tests/test_worker_junit.py`
+
+- [ ] **Step 1: Write the failing test**
+
+```python title="tests/test_worker_junit.py"
+# SPDX-License-Identifier: Apache-2.0
+"""JUnit runner output becomes rule events, one arrival per failed test."""
+
+import pytest
+
+from omlx.worker_eval.junit import arrivals_from_junit
+from omlx.worker_triage import classify_by_rules
+
+RULES = {
+    "state": "failed",
+    "exactMatches": {"AssertionError": "assertion", "TimeoutError": "timeout"},
+}
+RUN = """<testsuites><testsuite name="pytest" tests="4" failures="2" errors="1">
+<testcase classname="tests.test_math" name="test_sum">
+  <failure message="AssertionError: totals differ">trace</failure></testcase>
+<testcase classname="tests.test_io" name="test_poll">
+  <error type="builtins.TimeoutError" message="poll">trace</error></testcase>
+<testcase classname="tests.test_rows" name="test_rows">
+  <failure message="assert 3 == 2">trace</failure></testcase>
+<testcase classname="tests.test_ok" name="test_ok"/>
+</testsuite></testsuites>"""
+
+
+def test_each_failed_case_becomes_one_arrival():
+    arrivals = arrivals_from_junit(RUN)
+    assert [a["test"] for a in arrivals] == [
+        "tests.test_math::test_sum",
+        "tests.test_io::test_poll",
+        "tests.test_rows::test_rows",
+    ]
+    assert [a["events"][0][2] for a in arrivals] == [
+        "AssertionError",
+        "TimeoutError",
+        "assert 3 == 2",
+    ]
+
+
+def test_arrivals_feed_the_frozen_rules():
+    got = [
+        classify_by_rules(a["events"], test=a["test"], rules=RULES)
+        for a in arrivals_from_junit(RUN)
+    ]
+    assert got == ["assertion", "timeout", None]
+
+
+def test_a_failure_and_a_teardown_error_on_one_test_stay_together():
+    xml = (
+        '<testsuite><testcase classname="t" name="x">'
+        '<failure type="AssertionError"/><error type="TimeoutError"/>'
+        "</testcase></testsuite>"
+    )
+    (arrival,) = arrivals_from_junit(xml)
+    assert [event[2] for event in arrival["events"]] == ["AssertionError", "TimeoutError"]
+    assert classify_by_rules(arrival["events"], test=arrival["test"], rules=RULES) is None
+
+
+def test_passing_and_skipped_cases_are_not_arrivals():
+    xml = (
+        '<testsuite><testcase classname="t" name="a"/>'
+        '<testcase classname="t" name="b"><skipped/></testcase></testsuite>'
+    )
+    assert arrivals_from_junit(xml) == []
+
+
+def test_document_type_declarations_are_refused():
+    with pytest.raises(ValueError, match="document type"):
+        arrivals_from_junit('<!DOCTYPE x [<!ENTITY a "b">]><testsuite/>')
+```
+
+- [ ] **Step 2: Run the test to verify it fails**
+
+Run: `python -m pytest -q tests/test_worker_junit.py`
+Expected: FAIL with `ModuleNotFoundError: No module named 'omlx.worker_eval.junit'`
+
+- [ ] **Step 3: Write the implementation**
+
+```python title="omlx/worker_eval/junit.py"
+# SPDX-License-Identifier: Apache-2.0
+"""Turn trusted JUnit runner output into rule events, one arrival per failure."""
+
+from __future__ import annotations
+
+from xml.etree import ElementTree
+
+
+def arrivals_from_junit(xml_text: str) -> list[dict]:
+    """Return one arrival per failed test case, with that test's events.
+
+    The diagnostic is the runner's ``type`` attribute when present,
+    otherwise the text of ``message`` before its first colon. Nothing is
+    read from the failure body.
+    """
+    if "<!DOCTYPE" in xml_text or "<!ENTITY" in xml_text:
+        raise ValueError("document type declarations are not accepted")
+    by_test: dict[str, list] = {}
+    for case in ElementTree.fromstring(xml_text).iter("testcase"):
+        test = f"{case.get('classname', '')}::{case.get('name', '')}"
+        for node in case:
+            if node.tag in ("failure", "error"):
+                event = (test, "failed", _diagnostic(node))
+                by_test.setdefault(test, []).append(event)
+    return [{"test": test, "events": events} for test, events in by_test.items()]
+
+
+def _diagnostic(node) -> str:
+    kind = node.get("type")
+    if kind:
+        return kind.rsplit(".", 1)[-1]
+    return (node.get("message") or "").split(":", 1)[0].strip()
+```
+
+- [ ] **Step 4: Run the test to verify it passes**
+
+Run: `python -m pytest -q tests/test_worker_junit.py`
+Expected: PASS, `5 passed`
+
+- [ ] **Step 5: Commit**
+
+```sh
+git add omlx/worker_eval/junit.py tests/test_worker_junit.py
+git commit -m "feat(worker): read runner outcomes from JUnit output"
+```
+
+## Task 8: Print one payload-free verdict
+
+| Verdict | Meaning | Exit |
+| --- | --- | --- |
+| `invalid` | The synthetic controls no longer reproduce. Trust nothing else in the output | 1 |
+| `stop` | Rules leave too little, or a measured population misses a floor. Keep rules or the parent | 0 |
+| `inconclusive` | Evidence is missing. This is the result on synthetic data alone | 0 |
+| `candidate` | A measured, non-synthetic population clears every floor in its most favorable case. This permits a WP2 review, never execution | 0 |
+
+The screen bounds the opportunity. It does not score rule accuracy on real outcomes: those resolutions are counted as `rulesResolvedUnverified` until an independent label exists.
+
+**Files:**
+- Create: `omlx/worker_eval/screen.py`
+- Test: `tests/test_worker_screen.py`
+
+- [ ] **Step 1: Write the failing test**
+
+```python title="tests/test_worker_screen.py"
+# SPDX-License-Identifier: Apache-2.0
+"""The WP1 screen command: verdicts, reasons and what it never prints."""
+
+import json
+import shutil
+from pathlib import Path
+
+from omlx.worker_eval.screen import main
+
+FIXTURES = Path(__file__).parent / "fixtures" / "worker"
+KNOWN = 'type="AssertionError"'
+ODD = 'message="exit 9"'
+POPULATION = {
+    "source": "approved-aggregate",
+    "window": "2026-12",
+    "A": 90_000,
+    "E": 80_000,
+    "maxAvoidable": 10_000,
+    "minOverhead": 2_000,
+    "answerRequired": 20,
+    "maxCredited": 5,
+}
+
+
+def run(capsys, *argv):
+    code = main([str(arg) for arg in argv])
+    return code, json.loads(capsys.readouterr().out)
+
+
+def junit(tmp_path, cases, name="run.xml"):
+    body = "".join(
+        f'<testcase classname="t" name="{case}"><failure {attr}/></testcase>'
+        for case, attr in cases
+    )
+    path = tmp_path / name
+    path.write_text(f"<testsuite>{body}</testsuite>")
+    return path
+
+
+def population(tmp_path, **changes):
+    path = tmp_path / "population.json"
+    path.write_text(json.dumps(POPULATION | changes))
+    return path
+
+
+def test_synthetic_controls_alone_are_inconclusive(capsys):
+    code, out = run(capsys, FIXTURES)
+    assert code == 0
+    assert out == {
+        "controls": {
+            "arrivals": 15,
+            "resolved": 9,
+            "wrong": 0,
+            "abstained": 6,
+            "localWorkCeilingPercent": 40.0,
+        },
+        "observed": None,
+        "liveTrial": ["not_authorized", "no_expiry"],
+        "verdict": "inconclusive",
+        "reasons": ["no_observed_population"],
+    }
+
+
+def test_rules_that_resolve_almost_everything_stop_the_class(capsys, tmp_path):
+    cases = [(f"n{i}", KNOWN) for i in range(9)] + [("odd", ODD)]
+    code, out = run(capsys, FIXTURES, "--junit", junit(tmp_path, cases))
+    assert code == 0
+    assert out["observed"] == {
+        "arrivals": 10,
+        "repeatsDropped": 0,
+        "rulesResolvedUnverified": 9,
+        "abstained": 1,
+        "localWorkCeilingPercent": 10.0,
+    }
+    assert (out["verdict"], out["reasons"]) == ("stop", ["rules_leave_too_little"])
+
+
+def test_a_stop_from_real_outcomes_overrides_a_favorable_population(capsys, tmp_path):
+    cases = [(f"n{i}", KNOWN) for i in range(9)] + [("odd", ODD)]
+    argv = ("--junit", junit(tmp_path, cases), "--population", population(tmp_path))
+    assert run(capsys, FIXTURES, *argv)[1]["verdict"] == "stop"
+
+
+def test_enough_residual_still_needs_a_measured_population(capsys, tmp_path):
+    cases = [("known", KNOWN), ("a", ODD), ("b", ODD), ("c", ODD)]
+    _, out = run(capsys, FIXTURES, "--junit", junit(tmp_path, cases))
+    assert out["observed"]["localWorkCeilingPercent"] == 75.0
+    assert (out["verdict"], out["reasons"]) == ("inconclusive", ["no_measured_population"])
+
+
+def test_the_same_failure_in_two_runs_is_one_arrival(capsys, tmp_path):
+    cases = [("known", KNOWN), ("a", ODD)]
+    first = junit(tmp_path, cases, "first.xml")
+    second = junit(tmp_path, cases, "second.xml")
+    _, out = run(capsys, FIXTURES, "--junit", first, "--junit", second)
+    assert (out["observed"]["arrivals"], out["observed"]["repeatsDropped"]) == (2, 2)
+
+
+def test_a_run_without_failures_is_inconclusive(capsys, tmp_path):
+    path = tmp_path / "green.xml"
+    path.write_text('<testsuite><testcase classname="t" name="ok"/></testsuite>')
+    _, out = run(capsys, FIXTURES, "--junit", path)
+    assert (out["verdict"], out["reasons"]) == ("inconclusive", ["no_failed_arrivals"])
+
+
+def test_a_measured_population_at_the_floors_is_a_candidate(capsys, tmp_path):
+    _, out = run(capsys, FIXTURES, "--population", population(tmp_path))
+    assert (out["verdict"], out["reasons"]) == ("candidate", [])
+    _, out = run(capsys, FIXTURES, "--population", population(tmp_path, minOverhead=2_001))
+    assert (out["verdict"], out["reasons"]) == ("stop", ["miss:total", "miss:incremental"])
+
+
+def test_missing_or_zero_population_numbers_are_inconclusive(capsys, tmp_path):
+    _, out = run(capsys, FIXTURES, "--population", population(tmp_path, E=None))
+    assert (out["verdict"], out["reasons"]) == ("inconclusive", ["unavailable:E"])
+    _, out = run(capsys, FIXTURES, "--population", population(tmp_path, answerRequired=0))
+    assert (out["verdict"], out["reasons"]) == ("inconclusive", ["unavailable:verifiedWork"])
+
+
+def test_a_synthetic_population_cannot_decide(capsys, tmp_path):
+    _, out = run(capsys, FIXTURES, "--population", population(tmp_path, source="synthetic"))
+    assert (out["verdict"], out["reasons"]) == ("inconclusive", ["synthetic_population"])
+
+
+def test_output_never_contains_runner_payload(capsys, tmp_path):
+    cases = [("secret_case", 'message="token=hunter2: boom"')]
+    assert main([str(FIXTURES), "--junit", str(junit(tmp_path, cases))]) == 0
+    printed = capsys.readouterr().out
+    assert "secret_case" not in printed
+    assert "hunter2" not in printed
+
+
+def test_a_broken_control_invalidates_the_screen(capsys, tmp_path):
+    fixtures = tmp_path / "worker"
+    shutil.copytree(FIXTURES, fixtures)
+    screen = fixtures / "economics" / "screen.json"
+    data = json.loads(screen.read_text())
+    data["controls"][0]["expectedOptimisticB"] = 1
+    screen.write_text(json.dumps(data))
+    code, out = run(capsys, fixtures)
+    assert code == 1
+    assert (out["verdict"], out["reasons"]) == ("invalid", ["control_mismatch:rules-dominate"])
+```
+
+- [ ] **Step 2: Run the test to verify it fails**
+
+Run: `python -m pytest -q tests/test_worker_screen.py`
+Expected: FAIL with `ModuleNotFoundError: No module named 'omlx.worker_eval.screen'`
+
+- [ ] **Step 3: Write the implementation**
+
+```python title="omlx/worker_eval/screen.py"
+# SPDX-License-Identifier: Apache-2.0
+"""Offline value screen: can local inference add enough after rules?
+
+Usage: python -m omlx.worker_eval.screen FIXTURES [--junit RUN.xml ...]
+       [--population FILE]
+
+Prints one JSON object of counts and decisions. It never prints test
+names, diagnostics or file contents, never contacts a model and never
+authorizes work.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from pathlib import Path
+
+from omlx.worker_eval.junit import arrivals_from_junit
+from omlx.worker_eval.recovery import ratio, screen_control
+from omlx.worker_eval.replay import replay_manifest, summarize
+from omlx.worker_eval.splits import live_trial_blockers
+from omlx.worker_triage import classify_by_rules
+
+POPULATION_FIELDS = (
+    "A",
+    "E",
+    "maxAvoidable",
+    "minOverhead",
+    "answerRequired",
+    "maxCredited",
+)
+
+
+def _load(path: Path):
+    return json.loads(path.read_text())
+
+
+def _percent(share):
+    return None if share is None else round(float(share * 100), 2)
+
+
+def _observe(junit_paths, rules) -> dict:
+    """Count unique failed tests and how many the rules leave unresolved."""
+    unique: dict = {}
+    seen = 0
+    for path in junit_paths:
+        for arrival in arrivals_from_junit(path.read_text()):
+            seen += 1
+            key = (arrival["test"], tuple(event[2] for event in arrival["events"]))
+            unique.setdefault(key, arrival)
+    abstained = sum(
+        classify_by_rules(item["events"], test=item["test"], rules=rules) is None
+        for item in unique.values()
+    )
+    return {
+        "arrivals": len(unique),
+        "repeatsDropped": seen - len(unique),
+        "rulesResolvedUnverified": len(unique) - abstained,
+        "abstained": abstained,
+        "localWorkCeilingPercent": _percent(ratio(abstained, len(unique))),
+    }
+
+
+def _decide_population(population, floors) -> tuple[str, list[str]]:
+    if population.get("source") in (None, "synthetic"):
+        return "inconclusive", ["synthetic_population"]
+    missing = [name for name in POPULATION_FIELDS if population.get(name) is None]
+    if missing:
+        return "inconclusive", [f"unavailable:{name}" for name in missing]
+    outcome = screen_control(population, floors)
+    if outcome["unavailable"]:
+        return "inconclusive", [f"unavailable:{name}" for name in outcome["unavailable"]]
+    if outcome["misses"]:
+        return "stop", [f"miss:{name}" for name in outcome["misses"]]
+    return "candidate", []
+
+
+def run_screen(fixtures: Path, junit_paths=(), population_path=None) -> dict:
+    manifest = _load(fixtures / "manifest.json")
+    truth = _load(fixtures / manifest["oracle"])["classification"]
+    economics = _load(fixtures / "economics" / "screen.json")
+    floors = economics["thresholdsPercent"]
+
+    controls = summarize(replay_manifest(manifest), truth)
+    invalid = ["rules_wrong_on_controls"] if controls["wrong"] else []
+    for control in economics["controls"]:
+        expected = {
+            "optimisticB": control["expectedOptimisticB"],
+            "misses": control["misses"],
+            "unavailable": [],
+        }
+        if screen_control(control, floors) != expected:
+            invalid.append(f"control_mismatch:{control['id']}")
+    controls["localWorkCeilingPercent"] = _percent(controls.pop("localWorkCeiling"))
+
+    observed = _observe(junit_paths, manifest["rules"]) if junit_paths else None
+    too_little = bool(observed and observed["arrivals"]) and (
+        observed["abstained"] * 100 < floors["verifiedWork"] * observed["arrivals"]
+    )
+    if invalid:
+        verdict, reasons = "invalid", invalid
+    elif too_little:
+        verdict, reasons = "stop", ["rules_leave_too_little"]
+    elif population_path is not None:
+        verdict, reasons = _decide_population(_load(population_path), floors)
+    elif observed is None:
+        verdict, reasons = "inconclusive", ["no_observed_population"]
+    elif not observed["arrivals"]:
+        verdict, reasons = "inconclusive", ["no_failed_arrivals"]
+    else:
+        verdict, reasons = "inconclusive", ["no_measured_population"]
+    return {
+        "controls": controls,
+        "observed": observed,
+        "liveTrial": live_trial_blockers(economics["trialPolicy"]),
+        "verdict": verdict,
+        "reasons": reasons,
+    }
+
+
+def main(argv=None) -> int:
+    parser = argparse.ArgumentParser(
+        prog="python -m omlx.worker_eval.screen",
+        description="Offline value screen for local delegation. Prints counts only.",
+    )
+    parser.add_argument("fixtures", type=Path, help="tests/fixtures/worker")
+    parser.add_argument("--junit", type=Path, action="append", default=[])
+    parser.add_argument("--population", type=Path)
+    args = parser.parse_args(argv)
+    report = run_screen(args.fixtures, args.junit, args.population)
+    print(json.dumps(report, indent=2))
+    return 1 if report["verdict"] == "invalid" else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
+```
+
+- [ ] **Step 4: Run the test to verify it passes**
+
+Run: `python -m pytest -q tests/test_worker_screen.py`
+Expected: PASS, `11 passed`
+
+- [ ] **Step 5: Run the command on the synthetic controls**
+
+Run: `python -m omlx.worker_eval.screen tests/fixtures/worker`
+Expected: exit 0 and `"verdict": "inconclusive"` with `"reasons": ["no_observed_population"]`
+
+- [ ] **Step 6: Commit**
+
+```sh
+git add omlx/worker_eval/screen.py tests/test_worker_screen.py
+git commit -m "feat(worker): add the offline value screen command"
+```
+
+## Task 9: Refuse every contract but the approved one
+
+**Files:**
+- Create: `omlx/worker_contract.py`
+- Test: `tests/test_worker_contract.py`
+
+- [ ] **Step 1: Write the failing test**
+
+```python title="tests/test_worker_contract.py"
+# SPDX-License-Identifier: Apache-2.0
+"""The approved task contract, its rejected overrides and the negative record."""
+
+import copy
+import json
+from pathlib import Path
+
+from omlx.worker_contract import (
+    contract_violations,
+    inference_cutoff_ms,
+    qualification_gaps,
+)
+
+FIXTURES = Path(__file__).parent / "fixtures"
+TRIAGE = json.loads((FIXTURES / "worker/contracts/triage.json").read_text())
+RECORD = json.loads((FIXTURES / "worker/contracts/qualification.json").read_text())
+WIRE = json.loads((FIXTURES / "worker_v1.json").read_text())
+APPROVED, BINDINGS = TRIAGE["contract"], TRIAGE["bindings"]
+REFUSALS = [
+    ["unknown_field:extra"],
+    ["unbound_policy:inputPolicy", "changed:inputPolicy"],
+    ["changed:taskVersion"],
+    ["unbound_policy:verificationPolicy", "changed:verificationPolicy"],
+    ["unbound_policy:executionProfile", "changed:executionProfile"],
+    ["relaxed:maxAttempts"],
+    ["relaxed:allowTools"],
+    ["relaxed:allowPersistence"],
+    ["relaxed:allowRemoteExecution"],
+]
+
+
+def violations(candidate):
+    return contract_violations(candidate, approved=APPROVED, bindings=BINDINGS)
+
+
+def test_the_approved_contract_has_no_violations():
+    assert violations(APPROVED) == []
+
+
+def test_every_recorded_override_is_refused_for_its_own_reason():
+    overrides = TRIAGE["rejectedOverrides"]
+    assert len(overrides) == len(REFUSALS)
+    for override, expected in zip(overrides, REFUSALS, strict=True):
+        assert violations(APPROVED | override) == expected, override
+
+
+def test_a_boolean_is_not_an_attempt_count():
+    assert violations(APPROVED | {"maxAttempts": True}) == ["relaxed:maxAttempts"]
+
+
+def test_a_missing_field_is_refused():
+    candidate = {k: v for k, v in APPROVED.items() if k != "deadlineMs"}
+    assert violations(candidate) == ["missing_field:deadlineMs"]
+
+
+def test_the_inference_cutoff_leaves_room_to_check_and_deliver():
+    cutoff = inference_cutoff_ms(APPROVED, BINDINGS)
+    assert cutoff == 27_000 == WIRE["scenario"]["grantScope"]["startBefore"]
+    assert inference_cutoff_ms(APPROVED | {"deadlineMs": 3_000}, BINDINGS) is None
+
+
+def test_the_negative_record_cannot_qualify():
+    gaps = qualification_gaps(RECORD)
+    assert gaps[:2] == ["synthetic", "not_qualified"]
+    assert len(gaps) == 18
+    assert {"unsigned:worker", "no_evidence:R6", "unset:expiresAt"} <= set(gaps)
+
+
+def test_a_filled_record_has_no_gaps():
+    record = copy.deepcopy(RECORD)
+    record.update(synthetic=False, qualified=True, reviewedAt="r", expiresAt="e")
+    record["signedIdentities"] = dict.fromkeys(record["signedIdentities"], "id")
+    for entry in record["compatibility"].values():
+        entry["evidence"] = ["run-1"]
+    record["revisions"]["reconciled"] = "sha"
+    record["runtime"]["memoryLimitBytes"] = 1
+    assert qualification_gaps(record) == []
+```
+
+- [ ] **Step 2: Run the test to verify it fails**
+
+Run: `python -m pytest -q tests/test_worker_contract.py`
+Expected: FAIL with `ModuleNotFoundError: No module named 'omlx.worker_contract'`
+
+- [ ] **Step 3: Write the implementation**
+
+```python title="omlx/worker_contract.py"
+# SPDX-License-Identifier: Apache-2.0
+"""Validate a versioned task contract and a qualification record.
+
+Pure checks. Passing either one authorizes nothing.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+
+FIELDS = (
+    "schemaVersion",
+    "taskClass",
+    "taskVersion",
+    "inputPolicy",
+    "outputSchema",
+    "verificationPolicy",
+    "executionProfile",
+    "maxGeneratedTokens",
+    "deadlineMs",
+    "maxAttempts",
+    "allowTools",
+    "allowPersistence",
+    "allowRemoteExecution",
+)
+POLICY_FIELDS = ("inputPolicy", "outputSchema", "verificationPolicy", "executionProfile")
+FIXED = {
+    "maxAttempts": 1,
+    "allowTools": False,
+    "allowPersistence": False,
+    "allowRemoteExecution": False,
+}
+ROLES = ("operator", "parent", "worker", "supervisor", "gateway", "server")
+GROUPS = ("R1", "R2", "R3", "R4", "R5", "R6")
+
+
+def _same(left, right) -> bool:
+    """Equal in value and type, so ``True`` is never accepted for ``1``."""
+    return type(left) is type(right) and left == right
+
+
+def contract_violations(
+    candidate: Mapping, *, approved: Mapping, bindings: Mapping
+) -> list[str]:
+    """Reasons to refuse ``candidate``. Empty means it is the approved contract.
+
+    A candidate may not add or drop a field, name a policy that is not
+    installed, relax a fixed restriction or change any approved value.
+    """
+    problems = [f"unknown_field:{key}" for key in candidate if key not in FIELDS]
+    problems += [f"missing_field:{key}" for key in FIELDS if key not in candidate]
+    problems += [
+        f"unbound_policy:{key}"
+        for key in POLICY_FIELDS
+        if key in candidate and candidate[key] not in bindings
+    ]
+    problems += [
+        f"relaxed:{key}"
+        for key, value in FIXED.items()
+        if key in candidate and not _same(candidate[key], value)
+    ]
+    problems += [
+        f"changed:{key}"
+        for key in FIELDS
+        if key not in FIXED
+        and key in candidate
+        and key in approved
+        and not _same(candidate[key], approved[key])
+    ]
+    return problems
+
+
+def inference_cutoff_ms(contract: Mapping, bindings: Mapping) -> int | None:
+    """Latest start offset that still leaves the check and delivery reserves."""
+    profile = bindings[contract["executionProfile"]]
+    cutoff = (
+        contract["deadlineMs"]
+        - profile["verificationReserveMs"]
+        - profile["deliveryReserveMs"]
+    )
+    return cutoff if cutoff > 0 else None
+
+
+def qualification_gaps(record: Mapping) -> list[str]:
+    """Why ``record`` is not evidence of a qualified configuration.
+
+    An empty list is necessary, never sufficient: a complete record
+    still grants no permission to run work.
+    """
+    gaps = []
+    if record.get("synthetic") is not False:
+        gaps.append("synthetic")
+    if record.get("qualified") is not True:
+        gaps.append("not_qualified")
+    identities = record.get("signedIdentities", {})
+    gaps += [f"unsigned:{role}" for role in ROLES if not identities.get(role)]
+    evidence = record.get("compatibility", {})
+    gaps += [
+        f"no_evidence:{group}"
+        for group in GROUPS
+        if not evidence.get(group, {}).get("evidence")
+    ]
+    gaps += [f"unset:{key}" for key in ("reviewedAt", "expiresAt") if not record.get(key)]
+    if record.get("revisions", {}).get("reconciled") is None:
+        gaps.append("unset:revisions.reconciled")
+    if record.get("runtime", {}).get("memoryLimitBytes") is None:
+        gaps.append("unset:runtime.memoryLimitBytes")
+    return gaps
+```
+
+- [ ] **Step 4: Run the test to verify it passes**
+
+Run: `python -m pytest -q tests/test_worker_contract.py`
+Expected: PASS, `7 passed`
+
+- [ ] **Step 5: Commit**
+
+```sh
+git add omlx/worker_contract.py tests/test_worker_contract.py
+git commit -m "feat(worker): validate task contracts and qualification records"
+```
+
+## Task 10: Prove the fixtures agree with each other
+
+This task adds no production code, so it has no failing first run. The mutation tests are the evidence that the checks can fail.
+
+**Files:**
+- Test: `tests/test_worker_fixtures.py`
+
+- [ ] **Step 1: Write the test**
+
+```python title="tests/test_worker_fixtures.py"
+# SPDX-License-Identifier: Apache-2.0
+"""The synthetic delegation fixtures agree with each other and with the design."""
+
+import copy
+import json
+from pathlib import Path
+
+FIXTURES = Path(__file__).parent / "fixtures"
+WIRE = json.loads((FIXTURES / "worker_v1.json").read_text())
+MANIFEST = json.loads((FIXTURES / "worker/manifest.json").read_text())
+ORACLES = json.loads((FIXTURES / "worker/oracles.json").read_text())
+TRIAGE = json.loads((FIXTURES / "worker/contracts/triage.json").read_text())
+RECORD = json.loads((FIXTURES / "worker/contracts/qualification.json").read_text())
+CASE_KEYS = {"group", "stratum", "test", "events", "padAt"}
+
+
+def wire_violations(corpus):
+    problems = []
+    scenario = corpus["scenario"]
+    scope = scenario["grantScope"]
+    cutoff = (
+        scenario["finalDeadline"]
+        - scenario["verificationReserve"]
+        - scenario["deliveryReserve"]
+    )
+    if scope["startBefore"] != cutoff:
+        problems.append("start_cutoff")
+    ids = [case["id"] for case in corpus["cases"]]
+    if len(ids) != len(set(ids)):
+        problems.append("duplicate_id")
+    for case in corpus["cases"]:
+        axi, starts = case["axi"], case["effects"]["inferenceStarts"]
+        execution, error, data = axi["context"]["execution"], axi["error"], axi["data"]
+        ok = axi["status"] == "ok"
+        usage = data["usage"] if data else None
+        checks = {
+            "success_shape": ok == (case["exit"] == 0) == (data is not None) == (error is None),
+            "success_started": not ok or (execution == "started" and starts == 1),
+            "refusal_never_started": execution != "not_started" or starts == 0,
+            "known_start_counted": execution != "started" or starts == 1,
+            "retry_only_before_start": not (error and error["retryable"])
+            or (execution == "not_started" and error["code"] == "RATE_LIMITED"),
+            "unknown_is_closed": execution != "unknown"
+            or (error["code"] == "OUTCOME_UNKNOWN" and not error["retryable"]),
+            "one_post_one_start": case["effects"]["upstreamPosts"] <= 1 and starts in (0, 1),
+            "no_next_steps": axi["nextSteps"] == [] and bool(axi["noNextStepsReason"]),
+            "usage_adds_up": usage is None
+            or (
+                usage["promptTokens"] == scenario["promptTokens"]
+                and usage["completionTokens"] <= scope["maxTokens"]
+                and usage["totalTokens"]
+                == usage["promptTokens"] + usage["completionTokens"]
+            ),
+        }
+        problems += [f"{case['id']}:{name}" for name, holds in checks.items() if not holds]
+    hidden = {
+        case["effects"]["inferenceStarts"]
+        for case in corpus["cases"]
+        if case["axi"]["context"]["execution"] == "unknown"
+    }
+    if hidden != {0, 1}:
+        problems.append("unknown_must_hide_both_start_counts")
+    return problems
+
+
+def test_the_wire_corpus_is_internally_consistent():
+    assert wire_violations(WIRE) == []
+
+
+def test_the_check_detects_a_retryable_unknown_and_a_started_refusal():
+    broken = copy.deepcopy(WIRE)
+    by_id = {case["id"]: case for case in broken["cases"]}
+    by_id["bare-503-after-dispatch"]["axi"]["error"]["retryable"] = True
+    by_id["provider-before-start"]["effects"]["inferenceStarts"] = 1
+    assert wire_violations(broken) == [
+        "bare-503-after-dispatch:retry_only_before_start",
+        "bare-503-after-dispatch:unknown_is_closed",
+        "provider-before-start:refusal_never_started",
+    ]
+
+
+def test_the_check_detects_a_moved_start_cutoff():
+    broken = copy.deepcopy(WIRE)
+    broken["scenario"]["grantScope"]["startBefore"] += 1
+    assert wire_violations(broken) == ["start_cutoff"]
+
+
+def test_labels_cover_exactly_the_manifest_groups_and_stay_out_of_it():
+    groups = [case["group"] for case in MANIFEST["classification"]]
+    assert len(groups) == len(set(groups)) == 15
+    assert set(groups) == set(ORACLES["classification"])
+    assert {c["group"] for c in MANIFEST["challenges"]} == set(ORACLES["challenges"])
+    assert all(set(case) <= CASE_KEYS for case in MANIFEST["classification"])
+    assert MANIFEST["qualificationEvidence"] is False
+    assert MANIFEST["permissions"] == "offline-only"
+
+
+def test_contract_record_and_wire_scenario_describe_one_configuration():
+    contract = TRIAGE["contract"]
+    profile = TRIAGE["bindings"][contract["executionProfile"]]
+    scope = WIRE["scenario"]["grantScope"]
+    for key in ("taskClass", "taskVersion", "verificationPolicy"):
+        assert RECORD[key] == contract[key]
+    assert RECORD["profile"] == contract["executionProfile"]
+    assert RECORD["limits"] == {
+        "maxAttempts": contract["maxAttempts"],
+        "maxGeneratedTokens": contract["maxGeneratedTokens"],
+        "deadlineMs": contract["deadlineMs"],
+        "automaticRetry": False,
+    }
+    assert scope["maxTokens"] == contract["maxGeneratedTokens"]
+    assert WIRE["scenario"]["finalDeadline"] == contract["deadlineMs"]
+    assert scope["variant"] == RECORD["runtime"]["variant"] == profile["variant"]
+    assert RECORD["runtime"]["template"] == profile["template"]
+    assert TRIAGE["rejectedEffects"] == {"grants": 0, "launches": 0, "inferenceStarts": 0}
+```
+
+- [ ] **Step 2: Run the test**
+
+Run: `python -m pytest -q tests/test_worker_fixtures.py`
+Expected: PASS, `5 passed`
+
+- [ ] **Step 3: Commit**
+
+```sh
+git add tests/test_worker_fixtures.py
+git commit -m "test(worker): check the delegation fixtures against each other"
+```
+
+## Task 11: Run the screen on real outcomes and record the decision
+
+**Files:**
+- Modify: `CONTEXT.md` (after the "Recovered frontier capacity" entry)
+- Modify: `docs/TESTING.md` (append)
+- Create: `docs/adr/0004-screen-value-before-runtime-work.md` (use the next free number if 0004 is taken)
+
+- [ ] **Step 1: Check the whole package and its style**
+
+Run: `python -m pytest -q tests/test_worker_triage.py tests/test_worker_replay.py tests/test_worker_recovery.py tests/test_worker_credit.py tests/test_worker_bounds.py tests/test_worker_splits.py tests/test_worker_junit.py tests/test_worker_screen.py tests/test_worker_contract.py tests/test_worker_fixtures.py`
+Expected: PASS, `65 passed`
+
+Run: `python -m ruff check omlx/worker_triage.py omlx/worker_contract.py omlx/worker_eval tests/test_worker_triage.py tests/test_worker_replay.py tests/test_worker_recovery.py tests/test_worker_credit.py tests/test_worker_bounds.py tests/test_worker_splits.py tests/test_worker_junit.py tests/test_worker_screen.py tests/test_worker_contract.py tests/test_worker_fixtures.py`
+Expected: `All checks passed!`
+
+- [ ] **Step 2: Capture runner outcomes from the parent's ordinary work**
+
+For each test run the OMP parent would have triaged in the chosen window, have the runner write JUnit output to a directory outside the repository. For pytest add `--junitxml="$HOME/omlx-screen/$(date +%s).xml"`. Do not collect output from runs made only to produce failures. Do not copy these files into the repository.
+
+- [ ] **Step 3: Run the screen on them**
+
+Run: `python -m omlx.worker_eval.screen tests/fixtures/worker $(printf -- '--junit %s ' "$HOME"/omlx-screen/*.xml)`
+Expected: exit 0 and one of `stop` with `rules_leave_too_little`, or `inconclusive` with `no_measured_population` or `no_failed_arrivals`.
+
+`stop` ends the CI classification class: improve the rules or keep the parent, and go to Step 5. `no_failed_arrivals` means the window is too short: extend it once, before looking at any other number.
+
+- [ ] **Step 4: Supply the measured population, only if Step 3 was `no_measured_population`**
+
+Write `$HOME/omlx-screen/population.json` from the operator's own usage records for the same window. `A` and `E` are frontier tokens for the current workflow and for rules plus parent. `maxAvoidable` is the frontier work on rule abstentions that an accepted local finding could remove. `minOverhead` is the least routing, staging, approval and review it adds. `maxCredited` cannot exceed the abstention count from Step 3. Leave an unknown number as `null`; never estimate it as zero.
+
+```json
+{"source": "approved-aggregate", "window": "2026-12-01/2026-12-21", "A": null, "E": null, "maxAvoidable": null, "minOverhead": null, "answerRequired": null, "maxCredited": null}
+```
+
+Run: `python -m omlx.worker_eval.screen tests/fixtures/worker $(printf -- '--junit %s ' "$HOME"/omlx-screen/*.xml) --population "$HOME/omlx-screen/population.json"`
+Expected: exit 0 and `stop`, `inconclusive` or `candidate`.
+
+If the build cost, monthly benefit and monthly ongoing cost are all priced, run `python -c "from omlx.worker_eval.recovery import break_even_months; print(break_even_months(BUILD, BENEFIT, ONGOING))"` with the three numbers. It prints the months to repay, `never`, or `None` when a price is unknown. `None` means no monetary claim.
+
+- [ ] **Step 5: Add the new term to the glossary**
+
+Append to `CONTEXT.md`:
+
+```markdown
+**Local work ceiling**: The share of answer-required arrivals that the frozen rules leave unresolved. Verified local work cannot exceed it, because a rule resolution earns no model credit.
+```
+
+- [ ] **Step 6: Document the commands**
+
+Append to `docs/TESTING.md`:
+
+```markdown
+## Delegation value screen
+
+Run `python -m pytest -q tests/test_worker_triage.py tests/test_worker_replay.py tests/test_worker_recovery.py tests/test_worker_credit.py tests/test_worker_bounds.py tests/test_worker_splits.py tests/test_worker_junit.py tests/test_worker_screen.py tests/test_worker_contract.py tests/test_worker_fixtures.py` for the offline delegation checks. They use only the synthetic fixtures in `tests/fixtures/worker/` and `tests/fixtures/worker_v1.json`, need no model and never open a socket.
+
+Run `python -m omlx.worker_eval.screen tests/fixtures/worker --junit RUN.xml` to count how many real failed tests the frozen rules leave unresolved. The command prints counts and a verdict only. `candidate` permits a review of the next work package; no verdict authorizes inference.
+```
+
+- [ ] **Step 7: Record the decision**
+
+Create `docs/adr/0004-screen-value-before-runtime-work.md`. Replace the two bracketed values with the verdict and reasons printed in Step 3 or Step 4; record no other output.
+
+```markdown
+# Screen value from real runner outcomes before runtime work
+
+Decide whether to build the delegation runtime from an offline screen of real failed tests, not from synthetic controls. Verified local work cannot exceed the share of failures that the frozen rules leave unresolved, so a screen that reports `stop` ends the task class without any inference. Only `candidate` permits a review of the isolation package, and that review still needs the maintainer's decision on the target architecture.
+
+Verdict on [window]: [verdict and reasons].
+```
+
+- [ ] **Step 8: Commit**
+
+```sh
+git add CONTEXT.md docs/TESTING.md docs/adr/0004-screen-value-before-runtime-work.md
+git commit -m "docs(worker): record the offline value screen decision"
+```
+
+## Exit gate
+
+WP1 is complete when all of the following hold:
+
+1. The 65 offline tests and the ruff check in Task 11 Step 1 pass on the committed tree.
+2. The ADR records a verdict from real runner outcomes. A verdict from synthetic controls alone does not close WP1.
+3. For `stop` or `inconclusive`, no later package starts. For `candidate`, the next action is a review that settles the maintainer decision and findings 2–7 above, then a WP2 plan in this format.
+
+No outcome of this plan authorizes a model call, a live trial or a deployment tier.
