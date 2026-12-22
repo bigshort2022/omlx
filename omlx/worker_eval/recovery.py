@@ -20,18 +20,25 @@ POPULATION_FIELDS = (
 )
 
 
+def _exact(value) -> Fraction:
+    """The number as written, so the float 0.1 is one tenth."""
+    return Fraction(str(value)) if isinstance(value, float) else Fraction(value)
+
+
 def ratio(numerator, denominator) -> Fraction | None:
     """Exact ratio, or ``None`` when the denominator cannot support one."""
     if numerator is None or denominator is None or denominator <= 0:
         return None
-    return Fraction(numerator) / Fraction(denominator)
+    return _exact(numerator) / _exact(denominator)
 
 
 def recovery(a, e, b) -> dict[str, Fraction | None]:
     """Total (1 - B/A), rules (1 - E/A) and incremental (1 - B/E) recovery."""
 
     def saved(base, used):
-        return None if base is None or used is None else ratio(base - used, base)
+        if base is None or used is None or used < 0:
+            return None
+        return ratio(base - used, base)
 
     return {"total": saved(a, b), "rules": saved(a, e), "incremental": saved(e, b)}
 
@@ -51,11 +58,15 @@ def impossible(population: Mapping) -> list[str]:
     """
     known = {name: population.get(name) for name in POPULATION_FIELDS}
     limits = {"maxAvoidable": known["E"], "maxCredited": known["answerRequired"]}
+
+    def above_limit(name, value):
+        limit = limits.get(name)
+        return limit is not None and limit >= 0 and value > limit
+
     return [
         name
         for name, value in known.items()
-        if value is not None
-        and (value < 0 or (limits.get(name) is not None and value > limits[name]))
+        if value is not None and (value < 0 or above_limit(name, value))
     ]
 
 
@@ -79,11 +90,12 @@ def screen_control(control: Mapping, floors_percent: Mapping[str, int]) -> dict:
     Impossible inputs are not scored: every floor becomes unavailable.
     """
     wrong = impossible(control)
-    b = optimistic_b(
-        control.get("E"), control.get("maxAvoidable"), control.get("minOverhead")
-    )
+    b = None
     shares: dict = {}
     if not wrong:
+        b = optimistic_b(
+            control.get("E"), control.get("maxAvoidable"), control.get("minOverhead")
+        )
         shares = recovery(control.get("A"), control.get("E"), b)
         shares["verifiedWork"] = ratio(
             control.get("maxCredited"), control.get("answerRequired")
@@ -96,17 +108,19 @@ def screen_control(control: Mapping, floors_percent: Mapping[str, int]) -> dict:
     }
 
 
-def break_even_months(build_cost, monthly_benefit, monthly_ongoing):
+def break_even_months(
+    build_cost, monthly_benefit, monthly_ongoing
+) -> Fraction | str | None:
     """Months to repay the build cost, as an exact fraction.
 
-    ``None`` when a price is unknown or the build cost is negative, so no
-    monetary claim is made. ``NEVER`` when the monthly net benefit is not
-    positive.
+    ``None`` when a price is unknown or negative, so no monetary claim is
+    made. ``NEVER`` when the monthly net benefit is not positive.
     """
-    if None in (build_cost, monthly_benefit, monthly_ongoing) or build_cost < 0:
+    prices = (build_cost, monthly_benefit, monthly_ongoing)
+    if None in prices or min(prices) < 0:
         return None
-    net = Fraction(monthly_benefit) - Fraction(monthly_ongoing)
-    return Fraction(build_cost) / net if net > 0 else NEVER
+    net = _exact(monthly_benefit) - _exact(monthly_ongoing)
+    return _exact(build_cost) / net if net > 0 else NEVER
 
 
 def cost_per_success(spend, successes) -> Fraction | None:

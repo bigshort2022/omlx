@@ -65,6 +65,7 @@ def test_a_negative_gain_is_a_miss_not_an_error():
     assert shares["total"] == 0
     assert shares["incremental"] < 0
     assert misses(shares | ENOUGH_WORK, FLOORS) == ["total", "incremental"]
+    assert recovery(100, 70, -50)["total"] is None
 
 
 def test_zero_or_missing_baselines_are_unavailable_not_savings():
@@ -77,25 +78,27 @@ def test_zero_or_missing_baselines_are_unavailable_not_savings():
 
 
 def test_impossible_inputs_block_every_floor():
-    assert screen_control(POPULATION | {"maxAvoidable": 100_000}, FLOORS) == {
-        "optimisticB": -18_000,
-        "impossible": ["maxAvoidable"],
-        "misses": [],
-        "unavailable": EVERY_FLOOR,
-    }
-    for change in ({"minOverhead": -1}, {"maxCredited": 500}):
-        outcome = screen_control(POPULATION | change, FLOORS)
-        assert outcome["impossible"] == list(change)
-        assert outcome["unavailable"] == EVERY_FLOOR
+    for change in ({"maxAvoidable": 100_000}, {"minOverhead": -1}, {"maxCredited": 500}):
+        assert screen_control(POPULATION | change, FLOORS) == {
+            "optimisticB": None,
+            "impossible": list(change),
+            "misses": [],
+            "unavailable": EVERY_FLOOR,
+        }, change
+    negative_whole = screen_control(POPULATION | {"E": -5, "maxAvoidable": 0}, FLOORS)
+    assert negative_whole["impossible"] == ["E"]
 
 
 def test_unknown_inputs_are_unavailable_not_errors():
-    assert screen_control(POPULATION | {"E": None}, FLOORS) == {
-        "optimisticB": None,
-        "impossible": [],
-        "misses": [],
-        "unavailable": ["total", "incremental"],
-    }
+    for name in ("E", "maxAvoidable", "minOverhead"):
+        assert screen_control(POPULATION | {name: None}, FLOORS) == {
+            "optimisticB": None,
+            "impossible": [],
+            "misses": [],
+            "unavailable": ["total", "incremental"],
+        }, name
+    absent = {key: value for key, value in POPULATION.items() if key != "maxCredited"}
+    assert screen_control(absent, FLOORS)["unavailable"] == ["verifiedWork"]
 
 
 def test_payback_needs_prices_and_a_positive_net_benefit():
@@ -105,6 +108,8 @@ def test_payback_needs_prices_and_a_positive_net_benefit():
     assert break_even_months(1000, 50, 50) is NEVER
     assert break_even_months(1000, None, 50) is None
     assert break_even_months(-1, 300, 50) is None
+    assert break_even_months(1000, 100, -400) is None
+    assert break_even_months(1000, 299.99, 50) == Fraction(100_000, 24_999)
 
 
 def test_a_cheaper_first_pass_loses_after_redo():
