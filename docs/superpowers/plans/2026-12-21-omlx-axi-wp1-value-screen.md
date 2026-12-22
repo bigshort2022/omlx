@@ -255,11 +255,21 @@ def test_development_controls_replay_matches_scorer_only_labels():
 
 def test_padding_is_inserted_at_the_declared_position_and_never_votes():
     manifest = load("manifest.json")
-    case = next(c for c in manifest["classification"] if c["group"] == "early-error")
-    events = expand_case(case, manifest["padding"])
-    assert len(events) == 1 + manifest["padding"]["copiesPerLongCase"]
-    assert events[0] == case["events"][0]
-    assert replay_manifest(manifest)["early-error"] == "dependency"
+    cases = {case["group"]: case for case in manifest["classification"]}
+    padding = manifest["padding"]
+    unit, copies = padding["unit"], padding["copiesPerLongCase"]
+
+    late = expand_case(cases["late-error"], padding)
+    assert late[:copies] == [unit] * copies
+    assert late[copies:] == cases["late-error"]["events"]
+
+    early = expand_case(cases["early-error"], padding)
+    assert early[:1] == cases["early-error"]["events"]
+    assert early[1:] == [unit] * copies
+
+    assert expand_case(cases["equality"], padding) == cases["equality"]["events"]
+    results = replay_manifest(manifest)
+    assert (results["late-error"], results["early-error"]) == ("assertion", "dependency")
 
 
 def test_a_wrong_rule_is_counted_not_hidden():
@@ -336,9 +346,11 @@ def replay_manifest(manifest: Mapping) -> dict[str, str | None]:
 def summarize(results: Mapping[str, str | None], truth: Mapping[str, str]) -> dict:
     """Score a rules replay against scorer-only labels.
 
-    ``localWorkCeiling`` is the largest share of answer-required arrivals
-    that local inference could ever be credited with. Rule resolutions
-    earn no model credit, so only abstentions remain.
+    ``resolved`` counts only resolutions that match their label; ``wrong``
+    counts the rest. ``localWorkCeiling`` is the largest share of
+    answer-required arrivals that local inference could ever be credited
+    with. Rule resolutions earn no model credit, so only abstentions
+    remain.
     """
     if results.keys() != truth.keys():
         raise ValueError("replay and labels cover different groups")
@@ -1845,7 +1857,9 @@ def test_the_rules_declare_what_the_classifier_assumes():
     rules = MANIFEST["rules"]
     assert rules["fieldOrder"] == ["test", "state", "diagnostic"]
     assert rules["requireSingleKnownCategory"] is True
+    assert set(MANIFEST["padding"]) == {"unit", "copiesPerLongCase"}
     for case in MANIFEST["classification"]:
+        assert 0 <= case.get("padAt", 0) <= len(case["events"]), case["group"]
         voters = [
             event
             for event in case["events"]
