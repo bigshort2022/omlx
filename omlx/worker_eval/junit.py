@@ -1,17 +1,22 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Turn trusted JUnit runner output into rule events, one arrival per failure."""
+"""Turn trusted JUnit output into rule events, one arrival per failed test."""
 
 from __future__ import annotations
 
+import re
 from xml.etree import ElementTree
+
+_PHASE = re.compile(r'failed on (?:setup|teardown) with "(.*)', re.DOTALL)
+_DOTTED = re.compile(r"[A-Za-z_][\w.]*")
 
 
 def arrivals_from_junit(xml_text: str) -> list[dict]:
-    """Return one arrival per failed test case, with that test's events.
+    """Return one arrival per failed test, with that test's events.
 
-    The diagnostic is the runner's ``type`` attribute when present,
-    otherwise the text of ``message`` before its first colon. Nothing is
-    read from the failure body.
+    Cases that share a class name and a name are one test: pytest writes a
+    failure and a teardown error as two sibling cases. The diagnostic is
+    the exception type the runner reports. Nothing is read from the
+    failure body.
     """
     if "<!DOCTYPE" in xml_text or "<!ENTITY" in xml_text:
         raise ValueError("document type declarations are not accepted")
@@ -29,7 +34,20 @@ def arrivals_from_junit(xml_text: str) -> list[dict]:
 
 
 def _diagnostic(node) -> str:
+    """The exception type named by ``type`` or, failing that, by ``message``.
+
+    pytest writes no ``type``. Its message is ``Type: text``, a bare
+    ``assert ...`` for a rewritten assertion, or either of those wrapped
+    in ``failed on setup with "..."`` or ``failed on teardown with "..."``.
+    """
     kind = node.get("type")
     if kind:
         return kind.rsplit(".", 1)[-1]
-    return (node.get("message") or "").split(":", 1)[0].strip()
+    message = node.get("message") or ""
+    phase = _PHASE.match(message)
+    if phase:
+        message = phase.group(1)
+    if message.startswith("assert "):
+        return "AssertionError"
+    head = message.split(":", 1)[0].strip()
+    return head.rsplit(".", 1)[-1] if _DOTTED.fullmatch(head) else head

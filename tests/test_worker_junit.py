@@ -10,28 +10,50 @@ RULES = {
     "state": "failed",
     "exactMatches": {"AssertionError": "assertion", "TimeoutError": "timeout"},
 }
-RUN = """<testsuites><testsuite name="pytest" tests="4" failures="2" errors="1">
-<testcase classname="tests.test_math" name="test_sum">
-  <failure message="AssertionError: totals differ">trace</failure></testcase>
-<testcase classname="tests.test_io" name="test_poll">
-  <error type="builtins.TimeoutError" message="poll">trace</error></testcase>
-<testcase classname="tests.test_rows" name="test_rows">
+RUN = """<testsuites><testsuite name="pytest" tests="8" failures="5" errors="2">
+<testcase classname="test_shapes" name="test_bare_assert">
   <failure message="assert 3 == 2">trace</failure></testcase>
-<testcase classname="tests.test_ok" name="test_ok"/>
+<testcase classname="test_shapes" name="test_message_assert">
+  <failure message="AssertionError: totals differ&#10;assert 3 == 2">trace</failure>
+</testcase>
+<testcase classname="test_shapes" name="test_raised">
+  <failure message="TimeoutError: poll: gave up">trace</failure></testcase>
+<testcase classname="test_shapes" name="test_setup">
+  <error message="failed on setup with &quot;TimeoutError: setup timed out&quot;">
+  trace</error></testcase>
+<testcase classname="test_shapes" name="test_fail_then_teardown">
+  <failure message="AssertionError: assert {'a': 1} == {'a': 2}">trace</failure>
+</testcase>
+<testcase classname="test_shapes" name="test_fail_then_teardown">
+  <error message="failed on teardown with &quot;TimeoutError: late&quot;">
+  trace</error></testcase>
+<testcase classname="test_shapes" name="test_rows">
+  <failure message="expected three rows, got two">trace</failure></testcase>
+<testcase classname="test_shapes" name="test_ok"/>
 </testsuite></testsuites>"""
 
 
-def test_each_failed_case_becomes_one_arrival():
+def diagnostics(arrival):
+    return [event[2] for event in arrival["events"]]
+
+
+def test_each_failed_pytest_test_becomes_one_arrival():
     arrivals = arrivals_from_junit(RUN)
-    assert [a["test"] for a in arrivals] == [
-        "tests.test_math::test_sum",
-        "tests.test_io::test_poll",
-        "tests.test_rows::test_rows",
+    assert [a["test"].removeprefix("test_shapes::") for a in arrivals] == [
+        "test_bare_assert",
+        "test_message_assert",
+        "test_raised",
+        "test_setup",
+        "test_fail_then_teardown",
+        "test_rows",
     ]
-    assert [a["events"][0][2] for a in arrivals] == [
-        "AssertionError",
-        "TimeoutError",
-        "assert 3 == 2",
+    assert [diagnostics(a) for a in arrivals] == [
+        ["AssertionError"],
+        ["AssertionError"],
+        ["TimeoutError"],
+        ["TimeoutError"],
+        ["AssertionError", "TimeoutError"],
+        ["expected three rows, got two"],
     ]
 
 
@@ -40,18 +62,33 @@ def test_arrivals_feed_the_frozen_rules():
         classify_by_rules(a["events"], test=a["test"], rules=RULES)
         for a in arrivals_from_junit(RUN)
     ]
-    assert got == ["assertion", "timeout", None]
+    assert got == ["assertion", "assertion", "timeout", "timeout", None, None]
 
 
-def test_a_failure_and_a_teardown_error_on_one_test_stay_together():
+def test_sibling_cases_with_one_name_are_one_test():
     xml = (
         '<testsuite><testcase classname="t" name="x">'
-        '<failure type="AssertionError"/><error type="TimeoutError"/>'
+        '<failure message="assert 1 == 2"/></testcase>'
+        '<testcase classname="t" name="x">'
+        '<error message="failed on teardown with &quot;TimeoutError: late&quot;"/>'
         "</testcase></testsuite>"
     )
     (arrival,) = arrivals_from_junit(xml)
-    assert [event[2] for event in arrival["events"]] == ["AssertionError", "TimeoutError"]
+    assert diagnostics(arrival) == ["AssertionError", "TimeoutError"]
     assert classify_by_rules(arrival["events"], test=arrival["test"], rules=RULES) is None
+
+
+def test_a_type_attribute_wins_and_module_prefixes_are_dropped():
+    xml = (
+        '<testsuite><testcase classname="t" name="a">'
+        '<error type="builtins.TimeoutError" message="AssertionError: no"/></testcase>'
+        '<testcase classname="t" name="b">'
+        '<failure message="pkg.errors.TimeoutError: slow"/></testcase></testsuite>'
+    )
+    assert [diagnostics(a) for a in arrivals_from_junit(xml)] == [
+        ["TimeoutError"],
+        ["TimeoutError"],
+    ]
 
 
 def test_passing_and_skipped_cases_are_not_arrivals():
@@ -63,8 +100,9 @@ def test_passing_and_skipped_cases_are_not_arrivals():
 
 
 def test_document_type_declarations_are_refused():
-    with pytest.raises(ValueError, match="document type"):
-        arrivals_from_junit('<!DOCTYPE x [<!ENTITY a "b">]><testsuite/>')
+    for text in ("<!DOCTYPE x><testsuite/>", '<!ENTITY a "b"><testsuite/>'):
+        with pytest.raises(ValueError, match="document type"):
+            arrivals_from_junit(text)
 
 
 def test_a_nameless_case_is_refused_rather_than_merged():
@@ -74,3 +112,10 @@ def test_a_nameless_case_is_refused_rather_than_merged():
     )
     with pytest.raises(ValueError, match="no name"):
         arrivals_from_junit(xml)
+
+
+def test_a_failure_without_type_or_message_abstains():
+    xml = '<testsuite><testcase classname="t" name="a"><failure/></testcase></testsuite>'
+    (arrival,) = arrivals_from_junit(xml)
+    assert diagnostics(arrival) == [""]
+    assert classify_by_rules(arrival["events"], test=arrival["test"], rules=RULES) is None
