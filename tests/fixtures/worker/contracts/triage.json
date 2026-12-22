@@ -1,0 +1,46 @@
+{
+  "contract": {
+    "schemaVersion": "1.0",
+    "taskClass": "ci.failure_classification",
+    "taskVersion": "1.0",
+    "inputPolicy": "approved_diagnostic_excerpts_v1",
+    "outputSchema": "failure_category_v1",
+    "verificationPolicy": "runner_evidence_v1",
+    "executionProfile": "local_classification_v1",
+    "maxGeneratedTokens": 256,
+    "deadlineMs": 30000,
+    "maxAttempts": 1,
+    "allowTools": false,
+    "allowPersistence": false,
+    "allowRemoteExecution": false
+  },
+  "bindings": {
+    "approved_diagnostic_excerpts_v1": {"redactor": "ci_redactor_v1", "selector": "failed_test_lines_v1"},
+    "failure_category_v1": {"fields": ["category", "evidence"], "categories": ["assertion", "timeout", "dependency", "other"], "minEvidenceIds": 1, "allowPartial": false},
+    "runner_evidence_v1": {"checker": "failed_runner_event_v1", "requireMatchingTest": true, "requireSupportingLines": true},
+    "local_classification_v1": {"template": "ci_single_turn_v1", "variant": "text-1", "verificationReserveMs": 2000, "deliveryReserveMs": 1000}
+  },
+  "rejectedOverrides": [
+    {"extra": "unrecognized"},
+    {"inputPolicy": "latest"},
+    {"taskVersion": "2.0"},
+    {"verificationPolicy": "runner_evidence_v2"},
+    {"executionProfile": "unqualified_v1"},
+    {"maxAttempts": 2},
+    {"allowTools": true},
+    {"allowPersistence": true},
+    {"allowRemoteExecution": true}
+  ],
+  "rejectedEffects": {"grants": 0, "launches": 0, "inferenceStarts": 0},
+  "example": {
+    "input": {"version": 1, "lines": [{"id": "L3", "text": "test_slow passed despite timeout warning"}, {"id": "L7", "text": "test_count failed: expected 3, received 4"}], "runner": {"failed": "test_count", "exit": 1}},
+    "withheldRunnerEvent": {"test": "test_count", "kind": "assertion", "line": "L7"},
+    "accept": {"category": "assertion", "evidence": ["L7"]},
+    "reject": [
+      {"category": "timeout", "evidence": ["L3"]},
+      {"category": "assertion", "evidence": ["L3"]},
+      {"category": "assertion", "evidence": ["L9"]},
+      {"category": "assertion", "evidence": []}
+    ]
+  }
+}

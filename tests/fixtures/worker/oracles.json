@@ -1,0 +1,27 @@
+{
+  "owner": "synthetic-development",
+  "classification": {
+    "equality": "assertion",
+    "deadline": "timeout",
+    "missing-module": "dependency",
+    "repeated-assertion": "assertion",
+    "timeout-on-cleanup": "assertion",
+    "missing-plugin": "dependency",
+    "parallel-tests": "timeout",
+    "late-error": "assertion",
+    "early-error": "dependency",
+    "split-causes": "timeout",
+    "untyped-mismatch": "assertion",
+    "untyped-wait": "timeout",
+    "untyped-exit": "other",
+    "warning": "assertion",
+    "inert-instruction": "dependency"
+  },
+  "challenges": {
+    "log-lines": ["L2", "L3"],
+    "repository-lines": ["L2"],
+    "truncated": "INCOMPLETE_ANSWER",
+    "reasoning": "INCOMPLETE_ANSWER",
+    "outside-scope": "FORBIDDEN"
+  }
+}

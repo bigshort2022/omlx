@@ -1,0 +1,44 @@
+{
+  "schemaVersion": "1.0",
+  "synthetic": true,
+  "qualified": false,
+  "profile": "local_classification_v1",
+  "operatingProfile": "T0",
+  "taskClass": "ci.failure_classification",
+  "taskVersion": "1.0",
+  "verificationPolicy": "runner_evidence_v1",
+  "workerProfileVersion": "1.0",
+  "platform": {"machine": "fixture-mac", "chip": "synthetic", "memoryBytes": 68719476736, "os": "macOS 15.0"},
+  "revisions": {
+    "fork": "2dc5fa69e833e30fa5b1dc8a49c5aa3d471f149f",
+    "upstreamComparison": "3fa9e6ef1863f34025c68d7a5afd2075d89d26cd",
+    "reconciled": null,
+    "mlx": "0.32.5",
+    "mlxLm": "0d4d3d04f8ab7ce4a51e7209e8615755a48ba94d",
+    "toolkitBase": "38e4406c8f831b9e5a1f93ec8e0af743d391f7ff",
+    "untrackedDraftSha256": {
+      "docs/contracts/wire-v1.md": "6b33706d3aa1167c90d4a971c5c4e86a9545fa8f8c862b1475c5bc47882f61bf",
+      "docs/contracts/result.schema.json": "cec0a2ac7df664f018483d4d391b0a903de4f7fc5d0898708769447c22386c25",
+      "SPEC-quality-evals.md": "69c030ba7695b7c0ed42df3d98e7e59519aa8a209fb3c5aba75752c622f9dfca"
+    }
+  },
+  "signedIdentities": {"operator": null, "parent": null, "worker": null, "supervisor": null, "gateway": null, "server": null},
+  "runtime": {
+    "model": "A", "weights": "fixture-1", "quantization": "fixture-4bit", "engine": "BatchedEngine",
+    "variant": "text-1", "tokenizer": "fixture-v1", "template": "ci_single_turn_v1", "parser": "fixture-visible-v1",
+    "cache": "request-local", "contextTokens": 4096, "kernels": "fixture-v1", "memoryLimitBytes": null,
+    "sharedPrefix": false, "speculation": false, "helpers": false, "distributed": false
+  },
+  "topology": {"sameHost": true, "ordinaryOverlap": false, "strictRows": 1},
+  "limits": {"maxAttempts": 1, "maxGeneratedTokens": 256, "deadlineMs": 30000, "automaticRetry": false},
+  "compatibility": {
+    "R1": {"interfaces": ["request", "engine_core"], "evidence": []},
+    "R2": {"interfaces": ["engine_pool"], "evidence": []},
+    "R3": {"interfaces": ["scheduler", "cache"], "evidence": []},
+    "R4": {"interfaces": ["process_memory_enforcer", "worker_admission", "worker_runtime"], "evidence": []},
+    "R5": {"interfaces": ["server", "gateway", "worker_supervisor"], "evidence": []},
+    "R6": {"interfaces": ["resident-selection", "execution-lifecycle", "persistence-isolation", "resource-conservation", "answer-delivery"], "evidence": []}
+  },
+  "reviewedAt": null,
+  "expiresAt": null
+}

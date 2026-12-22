@@ -1,0 +1,109 @@
+{
+  "profileVersion": "1.0",
+  "limits": {
+    "framePrefix": "uint32be",
+    "framesPerDirection": 1,
+    "requireEof": true,
+    "requestPayloadBytes": 1048576,
+    "responsePayloadBytes": 4194304,
+    "finalResultBytesIncludingFraming": 4194304,
+    "maxGeneratedTokens": 32768,
+    "defaultTimeoutMs": 900000,
+    "maxTimeoutMs": 7200000
+  },
+  "scenario": {
+    "clock": "synthetic_monotonic_ms",
+    "arrival": 0,
+    "validationComplete": 20,
+    "verificationReserve": 2000,
+    "deliveryReserve": 1000,
+    "finalDeadline": 30000,
+    "grantScope": {
+      "job": "job-1", "item": "item-1", "invocation": "inv-1", "epoch": "epoch-1",
+      "operation": "op-1", "model": "A", "variant": "text-1", "maxTokens": 256,
+      "startBefore": 27000, "maxUses": 1
+    },
+    "rawRequest": "{\"model\":\"A\",\"text\":\"Select a category.\",\"max_tokens\":256}",
+    "promptTokens": 12,
+    "responseHeaders": {"X-Worker-Operation-Id": "op-1"},
+    "maxEffectsPerInvocation": {"retries": 0, "modelLoads": 0, "persistentWrites": 0, "workerSockets": 0}
+  },
+  "cases": [
+    {
+      "id": "authenticated-busy",
+      "status": 429,
+      "body": "{\"version\":\"1\",\"execution\":\"not_started\",\"code\":\"RATE_LIMITED\",\"retryable\":true}",
+      "effects": {"upstreamPosts": 1, "inferenceStarts": 0},
+      "exit": 1,
+      "axi": {
+        "schemaVersion": "1.0", "command": "ask", "status": "error",
+        "context": {"scope": "local-worker", "source": "live", "profileVersion": "1.0", "execution": "not_started", "phase": "response", "elapsedMs": 20},
+        "data": null, "error": {"code": "RATE_LIMITED", "message": "Worker capacity is busy.", "retryable": true},
+        "evidence": [], "nextSteps": [], "noNextStepsReason": "A new invocation requires fresh authorization."
+      }
+    },
+    {
+      "id": "bare-503-after-dispatch",
+      "status": 503, "body": "{}",
+      "effects": {"upstreamPosts": 1, "inferenceStarts": 0},
+      "exit": 1,
+      "axi": {
+        "schemaVersion": "1.0", "command": "ask", "status": "error",
+        "context": {"scope": "local-worker", "source": "live", "profileVersion": "1.0", "execution": "unknown", "phase": "response", "elapsedMs": 20},
+        "data": null, "error": {"code": "OUTCOME_UNKNOWN", "message": "No trustworthy terminal evidence.", "retryable": false},
+        "evidence": [], "nextSteps": [], "noNextStepsReason": "Uncertain work cannot be replayed."
+      }
+    },
+    {
+      "id": "duplicate-model-after-start",
+      "status": 200, "body": "{\"model\":\"A\",\"model\":\"B\"}",
+      "effects": {"upstreamPosts": 1, "inferenceStarts": 1},
+      "exit": 1,
+      "axi": {
+        "schemaVersion": "1.0", "command": "ask", "status": "error",
+        "context": {"scope": "local-worker", "source": "live", "profileVersion": "1.0", "execution": "unknown", "phase": "response", "elapsedMs": 20},
+        "data": null, "error": {"code": "OUTCOME_UNKNOWN", "message": "No trustworthy terminal evidence.", "retryable": false},
+        "evidence": [], "nextSteps": [], "noNextStepsReason": "Uncertain work cannot be replayed."
+      }
+    },
+    {
+      "id": "provider-before-start",
+      "status": 500,
+      "body": "{\"version\":\"1\",\"execution\":\"not_started\",\"code\":\"PROVIDER_ERROR\",\"retryable\":false}",
+      "effects": {"upstreamPosts": 1, "inferenceStarts": 0},
+      "exit": 1,
+      "axi": {
+        "schemaVersion": "1.0", "command": "ask", "status": "error",
+        "context": {"scope": "local-worker", "source": "live", "profileVersion": "1.0", "execution": "not_started", "phase": "response", "elapsedMs": 20},
+        "data": null, "error": {"code": "PROVIDER_ERROR", "message": "Provider failed.", "retryable": false},
+        "evidence": [], "nextSteps": [], "noNextStepsReason": "The supervisor must disposition this failure."
+      }
+    },
+    {
+      "id": "provider-after-start",
+      "status": 500,
+      "body": "{\"version\":\"1\",\"execution\":\"started\",\"code\":\"PROVIDER_ERROR\",\"retryable\":false}",
+      "effects": {"upstreamPosts": 1, "inferenceStarts": 1},
+      "exit": 1,
+      "axi": {
+        "schemaVersion": "1.0", "command": "ask", "status": "error",
+        "context": {"scope": "local-worker", "source": "live", "profileVersion": "1.0", "execution": "started", "phase": "response", "elapsedMs": 20},
+        "data": null, "error": {"code": "PROVIDER_ERROR", "message": "Provider failed.", "retryable": false},
+        "evidence": [], "nextSteps": [], "noNextStepsReason": "Started work cannot be replayed."
+      }
+    },
+    {
+      "id": "complete-visible-answer",
+      "status": 200,
+      "body": "{\"model\":\"A\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\" assertion\\n\"},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":12,\"completion_tokens\":3,\"total_tokens\":15}}",
+      "effects": {"upstreamPosts": 1, "inferenceStarts": 1},
+      "exit": 0,
+      "axi": {
+        "schemaVersion": "1.0", "command": "ask", "status": "ok",
+        "context": {"scope": "local-worker", "source": "live", "profileVersion": "1.0", "execution": "started", "phase": "response", "elapsedMs": 20},
+        "data": {"model": "A", "answer": " assertion\n", "finishReason": "stop", "usage": {"promptTokens": 12, "completionTokens": 3, "totalTokens": 15}},
+        "error": null, "evidence": [], "nextSteps": [], "noNextStepsReason": "The answer requires independent verification."
+      }
+    }
+  ]
+}

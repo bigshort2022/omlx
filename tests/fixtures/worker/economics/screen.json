@@ -1,0 +1,25 @@
+{
+  "source": "synthetic",
+  "measure": "frontier_tokens",
+  "arms": {"A": "existing-parent", "B": "bounded-delegation", "C": "strict-local-only", "D": "rules-only", "E": "rules-plus-parent"},
+  "thresholdsPercent": {"total": 20, "incremental": 10, "verifiedWork": 25},
+  "controls": [
+    {"id": "rules-dominate", "A": 100000, "E": 70000, "maxAvoidable": 4000, "minOverhead": 2000, "answerRequired": 15, "maxCredited": 6, "expectedOptimisticB": 68000, "misses": ["incremental"]},
+    {"id": "residual-too-small", "A": 10000, "E": 10000, "maxAvoidable": 4000, "minOverhead": 200, "answerRequired": 10, "maxCredited": 2, "expectedOptimisticB": 6200, "misses": ["verifiedWork"]},
+    {"id": "exact-floors", "A": 90000, "E": 80000, "maxAvoidable": 10000, "minOverhead": 2000, "answerRequired": 20, "maxCredited": 5, "expectedOptimisticB": 72000, "misses": []},
+    {"id": "expensive-review", "A": 10000, "E": 9500, "maxAvoidable": 1000, "minOverhead": 1500, "answerRequired": 12, "maxCredited": 5, "expectedOptimisticB": 10000, "misses": ["total", "incremental"]}
+  ],
+  "trialPolicy": {
+    "liveAuthorized": false,
+    "limits": {"frontierTokens": 0, "billedSpend": 0, "generatedTokens": 0, "occupiedSlotSeconds": 0, "energyWh": 0, "reviewHours": 0, "failedTrials": 0},
+    "expiresAt": null,
+    "network": false,
+    "splits": ["shadow", "workflow-screen", "development", "held-out-pilot", "confirmation"],
+    "independenceUnit": "root-incident-or-task-family",
+    "developmentTasks": 30,
+    "minHeldOutTasks": 10,
+    "minZeroHarmGroupsPerComparison": 149,
+    "minZeroEscapeIncorrectProposals": 299,
+    "confirmationRepeats": 3
+  }
+}
