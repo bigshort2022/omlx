@@ -110,6 +110,22 @@ def test_the_same_failure_in_two_runs_is_one_arrival(capsys, tmp_path):
     assert (out["observed"]["arrivals"], out["observed"]["repeatsDropped"]) == (2, 2)
 
 
+def test_reordered_failure_children_are_the_same_failure(capsys, tmp_path):
+    def report(name, first, second):
+        path = tmp_path / name
+        path.write_text(
+            '<testsuite><testcase classname="t" name="x">'
+            f'<failure message="{first}"/><failure message="{second}"/>'
+            "</testcase></testsuite>"
+        )
+        return path
+
+    one = report("one.xml", "AssertionError: a", "TimeoutError: b")
+    two = report("two.xml", "TimeoutError: b", "AssertionError: a")
+    _, out = run(capsys, FIXTURES, "--junit", one, "--junit", two)
+    assert (out["observed"]["arrivals"], out["observed"]["repeatsDropped"]) == (1, 1)
+
+
 def test_a_run_without_failures_is_inconclusive_even_with_a_population(capsys, tmp_path):
     green = tmp_path / "green.xml"
     green.write_text('<testsuite><testcase classname="t" name="ok"/></testsuite>')
@@ -149,6 +165,17 @@ def test_numbers_that_cannot_be_true_cannot_decide(capsys, tmp_path):
     ):
         got = decided(capsys, FIXTURES, "--population", population(tmp_path, **changes))
         assert got == ("inconclusive", [reason]), changes
+
+
+def test_population_decimals_are_read_exactly(capsys, tmp_path):
+    text = json.dumps(POPULATION).replace(
+        '"maxAvoidable": 10000', '"maxAvoidable": 80000.000000000001'
+    )
+    assert "80000.000000000001" in text
+    path = tmp_path / "population.json"
+    path.write_text(text)
+    got = decided(capsys, FIXTURES, "--population", path)
+    assert got == ("inconclusive", ["impossible:maxAvoidable"])
 
 
 def test_only_the_approved_measured_source_can_decide(capsys, tmp_path):
@@ -222,14 +249,26 @@ def test_altered_controls_or_floors_invalidate_the_screen(capsys, tmp_path):
     def renamed_control(data):
         data["controls"][0]["id"] = "secret_text"
 
+    def other_rules_with_the_same_totals(data):
+        matches = data["rules"]["exactMatches"]
+        del matches["TimeoutError"]
+        matches["expected three rows, got two"] = "assertion"
+        matches["wait exceeded five seconds"] = "timeout"
+
+    def reformatted(data):
+        pass
+
     economics, manifest = "economics/screen.json", "manifest.json"
-    for name, change, reasons in (
+    for name, change, further in (
         (economics, wrong_expectation, ["control_mismatch:rules-dominate"]),
         (manifest, wrong_rule, ["rules_wrong_on_controls", "control_replay_changed"]),
         (manifest, no_rules, ["control_replay_changed"]),
         (economics, no_controls, ["control_set_changed"]),
         (economics, lower_floor, ["floors_changed"]),
         (economics, renamed_control, ["control_set_changed"]),
+        (manifest, other_rules_with_the_same_totals, []),
+        ("oracles.json", reformatted, []),
     ):
         code, out = run(capsys, edited_fixtures(tmp_path, name, change))
-        assert (code, out["verdict"], out["reasons"]) == (1, "invalid", reasons)
+        expected = (1, "invalid", ["fixtures_changed", *further])
+        assert (code, out["verdict"], out["reasons"]) == expected, change.__name__

@@ -12,8 +12,10 @@ authorizes work.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import sys
+from fractions import Fraction
 from pathlib import Path
 
 from omlx.worker_eval.junit import arrivals_from_junit
@@ -22,7 +24,14 @@ from omlx.worker_eval.replay import replay_manifest, summarize
 from omlx.worker_eval.splits import live_trial_blockers
 from omlx.worker_triage import classify_by_rules
 
-# Frozen here so that editing a fixture cannot move a floor or a control.
+# Frozen here so that editing a fixture cannot move a rule, a floor or a control.
+FROZEN_SHA256 = {
+    "manifest.json": "973ec90c502019e89ff185b13260bc31f61ec691c42329828aba0067b3e78c69",
+    "oracles.json": "39ccb62002a746ae023eaf0a800f76cacc1bd64ac9f75abf6c1fc5660cc9bc4e",
+    "economics/screen.json": (
+        "3228037dfa5ac018c6a0959b1895d0dba98e8a4e1a7539792ea9758ad384e2f0"
+    ),
+}
 FLOORS = {"total": 20, "incremental": 10, "verifiedWork": 25}
 CONTROL_REPLAY = {"arrivals": 15, "resolved": 9, "wrong": 0, "abstained": 6}
 CONTROL_MISSES = {
@@ -37,6 +46,24 @@ COUNT_FIELDS = ("answerRequired", "maxCredited")
 
 def _load(path: Path):
     return json.loads(path.read_text())
+
+
+def _refuse_constant(name: str):
+    raise ValueError(f"{name} is not a number")
+
+
+def _load_population(path: Path):
+    """Read decimals exactly; refuse NaN and Infinity."""
+    return json.loads(
+        path.read_text(), parse_float=Fraction, parse_constant=_refuse_constant
+    )
+
+
+def _fixtures_changed(fixtures: Path) -> bool:
+    return any(
+        hashlib.sha256((fixtures / name).read_bytes()).hexdigest() != digest
+        for name, digest in FROZEN_SHA256.items()
+    )
 
 
 def _percent(share):
@@ -80,7 +107,8 @@ def _observe(junit_paths, rules) -> dict:
     for path in junit_paths:
         for arrival in arrivals_from_junit(path.read_text()):
             seen += 1
-            key = (arrival["test"], tuple(event[2] for event in arrival["events"]))
+            votes = sorted(event[2] for event in arrival["events"])
+            key = (arrival["test"], tuple(votes))
             unique.setdefault(key, arrival)
     abstained = sum(
         classify_by_rules(item["events"], test=item["test"], rules=rules) is None
@@ -100,7 +128,7 @@ def _field_problems(population) -> list[str]:
     problems = []
     for name in POPULATION_FIELDS:
         value = population.get(name)
-        kind = int if name in COUNT_FIELDS else int | float
+        kind = int if name in COUNT_FIELDS else int | Fraction
         if value is None:
             problems.append(f"unavailable:{name}")
         elif isinstance(value, bool) or not isinstance(value, kind):
@@ -136,11 +164,12 @@ def _decide_population(population, observed) -> tuple[str, list[str]]:
 
 def run_screen(fixtures: Path, junit_paths=(), population_path=None) -> dict:
     manifest = _load(fixtures / "manifest.json")
-    truth = _load(fixtures / manifest["oracle"])["classification"]
+    truth = _load(fixtures / "oracles.json")["classification"]
     economics = _load(fixtures / "economics" / "screen.json")
-    population = None if population_path is None else _load(population_path)
+    population = None if population_path is None else _load_population(population_path)
 
-    controls, invalid = _replay_controls(manifest, truth, economics)
+    controls, problems = _replay_controls(manifest, truth, economics)
+    invalid = ["fixtures_changed"] * _fixtures_changed(fixtures) + problems
     controls["localWorkCeilingPercent"] = _percent(controls.pop("localWorkCeiling"))
     observed = _observe(junit_paths, manifest["rules"]) if junit_paths else None
 
