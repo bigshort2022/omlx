@@ -1820,6 +1820,15 @@ def test_population_decimals_are_read_exactly(capsys, tmp_path):
     assert got == ("inconclusive", ["impossible:maxAvoidable"])
 
 
+def test_a_population_with_a_repeated_field_is_unreadable(capsys, tmp_path):
+    path = tmp_path / "population.json"
+    path.write_text(json.dumps(POPULATION)[:-1] + ', "minOverhead": 2001}')
+    argv = ("--junit", junit(tmp_path, 5, 5), "--population", path)
+    code, out = run(capsys, FIXTURES, *argv)
+    assert code == 1
+    assert out == {"verdict": "invalid", "reasons": ["unreadable_input:ValueError"]}
+
+
 def test_only_the_approved_measured_source_can_decide(capsys, tmp_path):
     for source in ("synthetic", None, "", False, " approved-aggregate "):
         path = population(tmp_path, source=source)
@@ -1867,9 +1876,16 @@ def test_output_never_contains_runner_payload(capsys, tmp_path):
         '<failure message="token=hunter2: boom"/></testcase></testsuite>'
     )
     assert main([str(FIXTURES), "--junit", str(path)]) == 0
-    printed = capsys.readouterr().out
-    assert "secret_case" not in printed
-    assert "hunter2" not in printed
+    nameless = tmp_path / "nameless.xml"
+    nameless.write_text(
+        '<testsuite><testcase classname="secret_case">'
+        '<failure message="token=hunter2: boom"/></testcase></testsuite>'
+    )
+    assert main([str(FIXTURES), "--junit", str(nameless)]) == 1
+    captured = capsys.readouterr()
+    for printed in (captured.out, captured.err):
+        assert "secret_case" not in printed
+        assert "hunter2" not in printed
 
 
 def test_altered_controls_or_floors_invalidate_the_screen(capsys, tmp_path):
@@ -1970,25 +1986,34 @@ MEASURED_SOURCE = "approved-aggregate"
 COUNT_FIELDS = ("answerRequired", "maxCredited")
 
 
-def _load(path: Path):
-    return json.loads(path.read_text())
+def _load_fixtures(fixtures: Path) -> tuple[dict, bool]:
+    """Read each frozen fixture once; hash and parse the same bytes."""
+    loaded, changed = {}, False
+    for name, digest in FROZEN_SHA256.items():
+        raw = (fixtures / name).read_bytes()
+        changed = changed or hashlib.sha256(raw).hexdigest() != digest
+        loaded[name] = json.loads(raw)
+    return loaded, changed
 
 
 def _refuse_constant(name: str):
     raise ValueError(f"{name} is not a number")
 
 
+def _unique_fields(pairs):
+    fields = dict(pairs)
+    if len(fields) != len(pairs):
+        raise ValueError("a field is repeated")
+    return fields
+
+
 def _load_population(path: Path):
-    """Read decimals exactly; refuse NaN and Infinity."""
+    """Read decimals exactly; refuse NaN, Infinity and repeated fields."""
     return json.loads(
-        path.read_text(), parse_float=Fraction, parse_constant=_refuse_constant
-    )
-
-
-def _fixtures_changed(fixtures: Path) -> bool:
-    return any(
-        hashlib.sha256((fixtures / name).read_bytes()).hexdigest() != digest
-        for name, digest in FROZEN_SHA256.items()
+        path.read_text(),
+        parse_float=Fraction,
+        parse_constant=_refuse_constant,
+        object_pairs_hook=_unique_fields,
     )
 
 
@@ -2089,13 +2114,14 @@ def _decide_population(population, observed) -> tuple[str, list[str]]:
 
 
 def run_screen(fixtures: Path, junit_paths=(), population_path=None) -> dict:
-    manifest = _load(fixtures / "manifest.json")
-    truth = _load(fixtures / "oracles.json")["classification"]
-    economics = _load(fixtures / "economics" / "screen.json")
+    loaded, changed = _load_fixtures(fixtures)
+    manifest = loaded["manifest.json"]
+    truth = loaded["oracles.json"]["classification"]
+    economics = loaded["economics/screen.json"]
     population = None if population_path is None else _load_population(population_path)
 
     controls, problems = _replay_controls(manifest, truth, economics)
-    invalid = ["fixtures_changed"] * _fixtures_changed(fixtures) + problems
+    invalid = ["fixtures_changed"] * changed + problems
     controls["localWorkCeilingPercent"] = _percent(controls.pop("localWorkCeiling"))
     observed = _observe(junit_paths, manifest["rules"]) if junit_paths else None
 
@@ -2148,7 +2174,7 @@ if __name__ == "__main__":
 - [ ] **Step 4: Run the test to verify it passes**
 
 Run: `python -m pytest -q tests/test_worker_screen.py`
-Expected: PASS, `19 passed`
+Expected: PASS, `20 passed`
 
 - [ ] **Step 5: Run the command on the synthetic controls**
 
@@ -2565,7 +2591,7 @@ git commit -m "test(worker): check the delegation fixtures against each other"
 - [ ] **Step 1: Check the whole package and its style**
 
 Run: `python -m pytest -q tests/test_worker_triage.py tests/test_worker_replay.py tests/test_worker_recovery.py tests/test_worker_credit.py tests/test_worker_bounds.py tests/test_worker_splits.py tests/test_worker_junit.py tests/test_worker_screen.py tests/test_worker_contract.py tests/test_worker_fixtures.py`
-Expected: PASS, `96 passed`
+Expected: PASS, `97 passed`
 
 Run: `python -m ruff check omlx/worker_triage.py omlx/worker_contract.py omlx/worker_eval tests/test_worker_triage.py tests/test_worker_replay.py tests/test_worker_recovery.py tests/test_worker_credit.py tests/test_worker_bounds.py tests/test_worker_splits.py tests/test_worker_junit.py tests/test_worker_screen.py tests/test_worker_contract.py tests/test_worker_fixtures.py`
 Expected: `All checks passed!`
@@ -2637,7 +2663,7 @@ git commit -m "docs(worker): record the offline value screen decision"
 
 WP1 is complete when all of the following hold:
 
-1. The 96 offline tests and the ruff check in Task 11 Step 1 pass on the committed tree.
+1. The 97 offline tests and the ruff check in Task 11 Step 1 pass on the committed tree.
 2. The ADR records a verdict from real runner outcomes. A verdict from synthetic controls alone does not close WP1.
 3. For `stop` or `inconclusive`, no later package starts. For `candidate`, the next action is a review that settles findings 2–7 above, then a WP2 plan in this format.
 
