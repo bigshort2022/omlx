@@ -1,0 +1,70 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Independence units, split leakage and the live-trial allowance."""
+
+import json
+from pathlib import Path
+
+import pytest
+
+from omlx.worker_eval.splits import independent_groups, live_trial_blockers
+
+SCREEN = json.loads(
+    (Path(__file__).parent / "fixtures/worker/economics/screen.json").read_text()
+)
+SPLITS = SCREEN["trialPolicy"]["splits"]
+
+
+def test_ten_rewrites_of_one_incident_are_one_group():
+    items = [
+        {"group": "incident-1", "split": "confirmation", "variant": i}
+        for i in range(10)
+    ]
+    assert independent_groups(items, SPLITS)["confirmation"] == 1
+
+
+def test_groups_are_counted_per_split_in_declared_order():
+    items = [
+        {"group": "a", "split": "development"},
+        {"group": "b", "split": "development"},
+        {"group": "c", "split": "shadow"},
+    ]
+    assert independent_groups(items, SPLITS) == {
+        "shadow": 1,
+        "workflow-screen": 0,
+        "development": 2,
+        "held-out-pilot": 0,
+        "confirmation": 0,
+    }
+
+
+def test_a_group_in_two_splits_is_leakage():
+    items = [
+        {"group": "a", "split": "development"},
+        {"group": "a", "split": "confirmation"},
+    ]
+    with pytest.raises(ValueError, match="spans development and confirmation"):
+        independent_groups(items, SPLITS)
+
+
+def test_an_undeclared_split_is_rejected():
+    with pytest.raises(ValueError, match="undeclared split"):
+        independent_groups([{"group": "a", "split": "tuning"}], SPLITS)
+
+
+def test_the_synthetic_policy_cannot_fund_live_work():
+    assert live_trial_blockers(SCREEN["trialPolicy"]) == ["not_authorized", "no_expiry"]
+
+
+def test_an_unset_limit_blocks_even_when_authorized():
+    policy = {
+        "liveAuthorized": True,
+        "expiresAt": "2027-01-31T00:00:00Z",
+        "limits": {"frontierTokens": 1000, "billedSpend": 0, "energyWh": None},
+    }
+    assert live_trial_blockers(policy) == [
+        "unset_limit:generatedTokens",
+        "unset_limit:occupiedSlotSeconds",
+        "unset_limit:energyWh",
+        "unset_limit:reviewHours",
+        "unset_limit:failedTrials",
+    ]
