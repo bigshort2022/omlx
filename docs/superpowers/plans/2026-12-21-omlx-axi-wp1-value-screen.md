@@ -10,18 +10,25 @@
 
 ---
 
-**Status:** Executable now. This is the only package of the [2026-12-18 plan](2026-12-18-omlx-axi.md) that its own WP1 decision leaves unblocked: runtime work is on hold until a maintainer decides the target architecture. The [design](../specs/2026-12-16-omlx-axi-design.md) stays normative.
+**Status:** Executable now. This is the only package of the [2026-12-18 plan](2026-12-18-omlx-axi.md) that needs no runtime work: every later package waits for this screen. The target architecture is the [three-process path](../../adr/0004-three-process-strict-path.md). The [design](../specs/2026-12-16-omlx-axi-design.md) stays normative.
 
 ## Why WP1 is replanned
 
-The 2026-12-18 plan states the M0.5 gate but cannot run it reproducibly:
+The 2026-12-18 plan stated the M0 value gate (Task 1A) but could not run it reproducibly:
 
-- Task 1A's screen is a 42-line script inside the plan. It has no file, test or command, and it prints `wrong` without failing on it.
-- The scorer that M0.5 needs (`omlx/eval/worker_outcomes.py`) is first created by Task 15C in WP6, after the runtime it is meant to justify.
+- Task 1A's screen was a 42-line script inside the plan. It had no file, test or command, and it printed `wrong` without failing on it.
+- The scorer that Task 1A needs (`omlx/eval/worker_outcomes.py`) was first created by Task 15C in WP6, after the runtime it is meant to justify.
 - Every passing number is synthetic. The archived evidence in `../omlx/omlx-*.json` records `structured_runner_result_markers_found: 0` and four `stop` decisions. No task produces a real population.
 - `omlx/eval/__init__.py` imports 17 modules, including every benchmark, so a "portable, offline" scorer placed there inherits their dependencies.
 
 This plan fixes those four defects and adds one decision rule the original lacks: **verified local work cannot exceed the share of arrivals that rules leave unresolved.** Rule resolutions earn no model credit, so if the frozen rules abstain on fewer than 25% of real failures the class cannot pass, and no inference is needed to know it.
+
+### Align with the three-process design before Tasks 5, 9 and 10
+
+Tasks 0–4 hold as written. Apply these changes in the same commit as the task they affect, before executing it:
+
+- **Task 5.** The design has no all-repeats-pass quality gate: the harm and workflow comparisons use one greedy run per task per arm, and model quality is reported, not gated. Drop `required_run_success` and `test_confirmation_tolerates_two_failed_tasks_in_149`. Size `confirmation_load` with `repeats=1`: 745 arm observations, 298 local invocations for arms B and C, 25 operator-opened hours and 5 days at the personal caps. The path harm comparison adds 298 paired runs. Set `trialPolicy.confirmationRepeats` in `economics/screen.json` to 1.
+- **Tasks 9–10 and their fixtures.** Nothing is signed and no grant exists. In `contracts/qualification.json` replace `signedIdentities` with `serviceIdentities` for `operator`, `parent`, `client`, `supervisor`, `server` and `serviceAccount`, set `runtime.engine` to `VLMBatchedEngine` and replace `gateway` with `worker_dispatch` in `compatibility.R5`. In `worker_v1.json` rename `scenario.grantScope` to `scenario.dispatchScope` without `maxUses`; a spent dispatch record is single-use by construction. In `contracts/triage.json` set `rejectedEffects` to `{"dispatches": 0, "inferenceStarts": 0}`. Update Task 9's role list, gap names and expected counts and Task 10's cross-checks to match.
 
 ### What this plan replaces
 
@@ -42,16 +49,16 @@ Write one plan per work package, in this format, only when the preceding gate pa
 | --- | --- | --- | --- | --- |
 | 1 | Steps are not executable | 199 unchecked steps, 12 code blocks, 18 new source modules of which two have any specified signature | Bite-sized steps with complete code, as below | All |
 | 2 | Anchors mix two trees | `_live_prefix_len`, `_publish_live_prefix` and `bypass_prefix_cache` are absent at `19d25029`; line numbers refer to `2dc5fa69`; reconciliation will move both | Write against the frozen reconciled SHA; anchor by symbol, not line | WP3 |
-| 3 | M1 adds production code before its own gate | Task 2 creates `omlx/worker_supervisor.py` while the milestone says "before production changes" | Keep probes under `tests/probes/` until the gate passes | WP2 |
-| 4 | Signing can block everything late | The signing identity is first needed in Task 2's build step | First step: `security find-identity -v -p codesigning`; no identity means stop | WP2 |
-| 5 | Per-job OS identity is unproven | A fresh restricted identity and container per job needs privileged provisioning that no task probes | Probe provisioning and teardown before the pipe exchange; record the privilege it needs | WP2 |
-| 6 | Caller authentication is by user ID | Operator, parent and other agents share one UID on a personal Mac; `getpeereid` cannot tell them apart | State the required OS accounts, or bind the peer's audit token and code signature and prove it in the probe | WP2, WP5 |
-| 7 | Deadlines ignore sleep and reboot | Cutoffs use "host monotonic nanoseconds"; hourly and daily windows must survive restart | Test a sleep mid-deadline in both runtimes; key durable windows to a clock that survives reboot | WP2, WP5 |
+| 3 | M1 adds production code before its own gate | Task 2 creates `omlx/worker_supervisor.py` and `omlx/worker_queue.py` while the milestone says "before production changes" | Keep probes under `tests/probes/` until the gate passes | WP2 |
+| 4 | Isolation rests on an account nobody has created | Operator, parent and other agents share one UID on a personal Mac; `getpeereid` cannot tell them apart, and the supervisor and server need a dedicated service account | First WP2 step: create or verify the service account and record the privilege it needs; without it record the host as single-principal and stop before T1-P | WP2 |
+| 5 | Callers sharing a UID are one principal | Peer credentials identify a UID, not an agent | State the required caller OS accounts, or bind a trusted parent-owned channel, and prove the refusal of a second UID in the probe | WP2, WP5 |
+| 6 | Durable windows ignore reboot | The design handles sleep with a power assertion and wake detection; hourly and daily accounting windows must still survive restart | Key durable windows to a clock that survives reboot and test a restart mid-window | WP5 |
+| 7 | AXI conformance has no reference | `axi-toolkit` at `38e4406` never contained `docs/contracts/wire-v1.md`, `docs/contracts/result.schema.json` or `SPEC-quality-evals.md`; only local draft digests exist | Obtain and pin an approved immutable revision of each before Task 1 passes; claim no conformance until then | WP2, WP6 |
 | 8 | Two budget pairs | The contract fixes 256 tokens and 30 s; Task 11B's control uses 2,048 tokens and 120 s | Name the single pair M6 exercises; derive every fixture from it | WP5 |
 | 9 | Unknown outcome halts a one-principal deployment | One unresolved outcome blocks the job and the principal | Write the `omlx-operator reconcile` runbook and test it against sleep, server restart and a lost reply | WP5 |
-| 10 | Task order contradicts task numbers | 11A needs 11B's ledger and 15B's checker; 15A's test needs 15B; steps precede the file list in Tasks 3 and 11A; `launch-args.ts` and `omp.ts` are missing from the file map | Renumber by dependency; one file list per task | WP5, WP6 |
+| 10 | Task order contradicts task numbers | 11A needs 11B's ledger and 15B's checker; 15A's test needs 15B | Renumber by dependency; one file list per task | WP5, WP6 |
 | 11 | Real-parent gates cannot run in CI | Task 15A forbids test doubles and needs interactive approval | Manual runbook with an evidence template; keep it out of the pytest gate | WP6 |
-| 12 | T2 may be unreachable | See [Task 5](#task-5-bound-the-confirmation-study): at most 2 failed tasks in 149, 894 local invocations, 15 days at the personal caps, at least 598 adjudicated verifier proposals | Make T1-P the planned end state; write the T2 plan only if the measured population can supply the groups | WP7 |
+| 12 | T2 may be unreachable | See [Task 5](#task-5-bound-the-confirmation-study): 149 independent groups with zero harms (236 with one), 298 local invocations for arms B and C plus 298 harm-comparison runs, 5 days of each at the personal caps, at least 598 adjudicated verifier proposals | Make T1-P the planned end state; write the T2 plan only if the measured population can supply the groups | WP7 |
 | 13 | "Worker" already means two other things | `tests/test_eval_worker_pool.py`, `tests/test_cluster_inference_worker.py` | Decide the prefix once before WP2 adds twenty more files | WP2 |
 | 14 | Two scorers will drift | `mlx-bench-axi` specifies a shared Rust scorer; this repository scores in Python | Treat `tests/fixtures/worker/` as the conformance corpus that every scorer must reproduce | WP7 |
 
@@ -2100,7 +2107,7 @@ Create `docs/adr/0004-screen-value-before-runtime-work.md`. Replace the two brac
 ```markdown
 # Screen value from real runner outcomes before runtime work
 
-Decide whether to build the delegation runtime from an offline screen of real failed tests, not from synthetic controls. Verified local work cannot exceed the share of failures that the frozen rules leave unresolved, so a screen that reports `stop` ends the task class without any inference. Only `candidate` permits a review of the isolation package, and that review still needs the maintainer's decision on the target architecture.
+Decide whether to build the delegation runtime from an offline screen of real failed tests, not from synthetic controls. Verified local work cannot exceed the share of failures that the frozen rules leave unresolved, so a screen that reports `stop` ends the task class without any inference. Only `candidate` permits a review of the isolation package.
 
 Verdict on [window]: [verdict and reasons].
 ```
@@ -2118,6 +2125,6 @@ WP1 is complete when all of the following hold:
 
 1. The 73 offline tests and the ruff check in Task 11 Step 1 pass on the committed tree.
 2. The ADR records a verdict from real runner outcomes. A verdict from synthetic controls alone does not close WP1.
-3. For `stop` or `inconclusive`, no later package starts. For `candidate`, the next action is a review that settles the maintainer decision and findings 2–7 above, then a WP2 plan in this format.
+3. For `stop` or `inconclusive`, no later package starts. For `candidate`, the next action is a review that settles findings 2–7 above, then a WP2 plan in this format.
 
 No outcome of this plan authorizes a model call, a live trial or a deployment tier.
