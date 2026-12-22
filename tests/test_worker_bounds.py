@@ -1,0 +1,77 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Confidence bounds behind the confirmation gates, and what they cost."""
+
+import pytest
+
+from omlx.worker_eval.bounds import (
+    confirmation_load,
+    exact_lower,
+    exact_upper,
+    min_n,
+    min_successes,
+    required_run_success,
+    wilson_lower,
+)
+
+
+def test_zero_event_minimums_match_the_design():
+    assert min_n(0.02) == 149
+    assert min_n(0.01) == 299
+    assert exact_upper(0, 148) >= 0.02 > exact_upper(0, 149)
+    assert exact_upper(0, 298) >= 0.01 > exact_upper(0, 299)
+
+
+def test_exact_upper_matches_the_closed_form_and_its_edges():
+    assert exact_upper(0, 149) == pytest.approx(1 - 0.05 ** (1 / 149), abs=1e-12)
+    assert exact_upper(149, 149) == 1.0
+    assert exact_upper(0, 0) is None
+
+
+def test_each_observed_harm_raises_the_required_sample():
+    assert exact_upper(1, 149) > 0.02
+    assert min_n(0.02, events=1) == 236
+    assert min_n(0.02, events=2) == 313
+
+
+def test_wilson_lower_matches_the_design_example():
+    assert wilson_lower(10, 10) == pytest.approx(0.7225, abs=1e-4)
+    assert wilson_lower(0, 0) is None
+
+
+def test_confirmation_tolerates_two_failed_tasks_in_149():
+    assert min_successes(149, 0.95) == 147
+    assert wilson_lower(146, 149) < 0.95 <= wilson_lower(147, 149)
+    assert required_run_success(149, 0.95, repeats=3) == pytest.approx(0.9955, abs=1e-4)
+
+
+def test_correct_acceptance_needs_59_proposals_all_accepted():
+    assert exact_lower(59, 59) >= 0.95 > exact_lower(58, 58)
+
+
+def test_out_of_range_inputs_are_errors_not_bounds():
+    for call in (
+        lambda: wilson_lower(11, 10),
+        lambda: exact_upper(-1, 10),
+        lambda: exact_lower(11, 10),
+        lambda: min_n(0),
+        lambda: min_n(1.0),
+        lambda: min_n(0.02, events=-1),
+        lambda: required_run_success(149, 0.95, repeats=0),
+        lambda: confirmation_load(
+            groups=149, repeats=3, arms=5, local_arms=2, per_hour=0, per_day=60
+        ),
+    ):
+        with pytest.raises(ValueError):
+            call()
+
+
+def test_confirmation_load_under_the_personal_caps():
+    load = confirmation_load(
+        groups=149, repeats=3, arms=5, local_arms=2, per_hour=12, per_day=60
+    )
+    assert load == {
+        "armObservations": 2235,
+        "maxLocalInvocations": 894,
+        "minOperatorHours": 75,
+        "minDays": 15,
+    }
