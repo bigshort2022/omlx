@@ -1888,6 +1888,20 @@ def test_output_never_contains_runner_payload(capsys, tmp_path):
         assert "hunter2" not in printed
 
 
+def test_each_fixture_is_read_once_so_hashed_and_parsed_bytes_match(capsys, monkeypatch):
+    reads = []
+    for method in ("read_bytes", "read_text"):
+        original = getattr(Path, method)
+
+        def counted(self, *args, _original=original, **kwargs):
+            reads.append(self.name)
+            return _original(self, *args, **kwargs)
+
+        monkeypatch.setattr(Path, method, counted)
+    assert run(capsys, FIXTURES)[0] == 0
+    assert sorted(reads) == ["manifest.json", "oracles.json", "screen.json"]
+
+
 def test_altered_controls_or_floors_invalidate_the_screen(capsys, tmp_path):
     def wrong_expectation(data):
         data["controls"][0]["expectedOptimisticB"] = 1
@@ -2174,7 +2188,7 @@ if __name__ == "__main__":
 - [ ] **Step 4: Run the test to verify it passes**
 
 Run: `python -m pytest -q tests/test_worker_screen.py`
-Expected: PASS, `20 passed`
+Expected: PASS, `21 passed`
 
 - [ ] **Step 5: Run the command on the synthetic controls**
 
@@ -2591,7 +2605,7 @@ git commit -m "test(worker): check the delegation fixtures against each other"
 - [ ] **Step 1: Check the whole package and its style**
 
 Run: `python -m pytest -q tests/test_worker_triage.py tests/test_worker_replay.py tests/test_worker_recovery.py tests/test_worker_credit.py tests/test_worker_bounds.py tests/test_worker_splits.py tests/test_worker_junit.py tests/test_worker_screen.py tests/test_worker_contract.py tests/test_worker_fixtures.py`
-Expected: PASS, `97 passed`
+Expected: PASS, `98 passed`
 
 Run: `python -m ruff check omlx/worker_triage.py omlx/worker_contract.py omlx/worker_eval tests/test_worker_triage.py tests/test_worker_replay.py tests/test_worker_recovery.py tests/test_worker_credit.py tests/test_worker_bounds.py tests/test_worker_splits.py tests/test_worker_junit.py tests/test_worker_screen.py tests/test_worker_contract.py tests/test_worker_fixtures.py`
 Expected: `All checks passed!`
@@ -2663,7 +2677,7 @@ git commit -m "docs(worker): record the offline value screen decision"
 
 WP1 is complete when all of the following hold:
 
-1. The 97 offline tests and the ruff check in Task 11 Step 1 pass on the committed tree.
+1. The 98 offline tests and the ruff check in Task 11 Step 1 pass on the committed tree.
 2. The ADR records a verdict from real runner outcomes. A verdict from synthetic controls alone does not close WP1.
 3. For `stop` or `inconclusive`, no later package starts. For `candidate`, the next action is a review that settles findings 2–7 above, then a WP2 plan in this format.
 
