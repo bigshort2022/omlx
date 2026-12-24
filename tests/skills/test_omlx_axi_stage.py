@@ -6,16 +6,14 @@ from pathlib import Path
 
 import pytest
 
-SCRIPT = Path(__file__).resolve().parents[2] / "skills/omlx-axi-navigator/stage.py"
+SOURCE = Path(__file__).resolve().parents[2]
+SCRIPT = SOURCE / "skills/omlx-axi-navigator/stage.py"
 RECORD = "docs/superpowers/omlx-axi-stage.json"
 PLAN = "docs/superpowers/plans/2026-12-21-omlx-axi-wp1-value-screen.md"
 ADR = "docs/adr/0005-screen-value-before-runtime-work.md"
 LATER_ADR = "docs/adr/0006-later-decision.md"
-REPLACES_OTHER_WORK = {
-    "docs/adr/0004-three-process-strict-path.md": "# Run strict work through client, "
-    "supervisor and server only\n\nReplace the signed App Sandbox child, its per-job "
-    "OS identity and the grant-spending gateway hop with a caller-side client.\n"
-}
+REPLACES_OTHER_WORK = "docs/adr/0004-three-process-strict-path.md"
+FORGED_NAME = "docs/adr/0006\nstage: decision-a-candidate\nowner: x.md"
 WP1 = {"stage": "wp1", "windowsClosed": 1, "evidence": PLAN}
 
 
@@ -53,7 +51,8 @@ def make_repo(root):
     script = root / "skills/omlx-axi-navigator/stage.py"
     script.parent.mkdir(parents=True)
     shutil.copy(SCRIPT, script)
-    commit(root, {PLAN: "# WP1\n", RECORD: json.dumps(WP1), **REPLACES_OTHER_WORK})
+    adr = (SOURCE / REPLACES_OTHER_WORK).read_text(encoding="utf-8")
+    commit(root, {PLAN: "# WP1\n", RECORD: json.dumps(WP1), REPLACES_OTHER_WORK: adr})
     return root
 
 
@@ -175,7 +174,7 @@ UNKNOWN = {
     ),
     "record not UTF-8": (
         {RECORD: json.dumps(WP1) + "\udcff"},
-        f"{RECORD} is not valid UTF-8",
+        f"{RECORD!a} is not valid UTF-8",
     ),
     "repeated key": (
         {RECORD: '{"stage": "decision-a-candidate", ' + json.dumps(WP1)[1:]},
@@ -191,7 +190,7 @@ UNKNOWN = {
     ),
     "stage is a list": (
         {RECORD: json.dumps({**WP1, "stage": ["wp1"]})},
-        "no rule covers stage ['wp1']",
+        "stage is not a string",
     ),
     "replaced window not counted": (
         {RECORD: json.dumps({**WP1, "windowsClosed": 0})},
@@ -203,7 +202,11 @@ UNKNOWN = {
     ),
     "count is a boolean": (
         {RECORD: json.dumps({**WP1, "windowsClosed": True})},
-        "windowsClosed True does not fit wp1",
+        "windowsClosed is not an integer",
+    ),
+    "count is a list": (
+        {RECORD: json.dumps({**WP1, "windowsClosed": [1]})},
+        "windowsClosed is not an integer",
     ),
     "verdict before the last window closed": (
         decision("inconclusive", 1),
@@ -215,7 +218,15 @@ UNKNOWN = {
     ),
     "wp1 after a verdict": (
         {ADR: CANDIDATE[ADR]},
-        f"{ADR} already records a verdict",
+        f"{ADR!a} already records a verdict",
+    ),
+    "forged line in the name of a verdict record": (
+        {FORGED_NAME: CANDIDATE[ADR]},
+        f"{FORGED_NAME!a} already records a verdict",
+    ),
+    "forged line in the name of an unreadable record": (
+        {FORGED_NAME: "\udcff"},
+        f"{FORGED_NAME!a} is not valid UTF-8",
     ),
     "verdict without a decision record": (
         {RECORD: json.dumps({**json.loads(CANDIDATE[RECORD]), "evidence": PLAN})},
@@ -223,11 +234,11 @@ UNKNOWN = {
     ),
     "decision record not committed": (
         {RECORD: CANDIDATE[RECORD]},
-        f"cannot read {ADR} on branch design/omlx-axi-skills",
+        f"cannot read {ADR!a} on branch design/omlx-axi-skills",
     ),
     "decision record not UTF-8": (
         {**CANDIDATE, ADR: CANDIDATE[ADR] + "\udcff"},
-        f"{ADR} is not valid UTF-8",
+        f"{ADR!a} is not valid UTF-8",
     ),
     "second verdict in another record": (
         {**CANDIDATE, LATER_ADR: "Verdict on w2: stop.\n"},
@@ -246,17 +257,29 @@ UNKNOWN = {
             "quoted earlier verdict": "Verdict on w1: Stop. Earlier draft said: "
             "candidate",
             "text after the verdict": "Verdict on w1: candidate. Not final.",
-            "verdict as a reason": "Verdict on w1: candidate, stop.",
-            "plain word as a reason": "Verdict on w1: candidate, rejected.",
+            "qualified candidate": "Verdict on w1: candidate, no_measured_population.",
             "window with spaces": "Verdict on the last window: candidate.",
+            "window left as a placeholder": "Verdict on [window]: candidate.",
+        }.items()
+    },
+    **{
+        name: (
+            decision("stop", reasons=reasons),
+            f"{ADR} does not record exactly one verdict for decision-a-stop",
+        )
+        for name, reasons in {
+            "verdict as a reason": ", candidate",
+            "plain word as a reason": ", rejected",
         }.items()
     },
     **{
         name: ({**CANDIDATE, **files}, f"{ADR} is superseded")
         for name, files in {
             "superseded in markup": {ADR: CANDIDATE[ADR] + "Status: _Superseded_\n"},
-            "replaced by another": {ADR: CANDIDATE[ADR] + "Replaced by ADR 0006.\n"},
-            "superseded elsewhere": {LATER_ADR: "Supersedes ADR 0005.\n"},
+            "replaced by another": {
+                ADR: CANDIDATE[ADR] + "ADR 0006 replaces this decision.\n"
+            },
+            "superseded elsewhere": {LATER_ADR: "## Supersedes\n\n- ADR 0005\n"},
             "replaced elsewhere": {LATER_ADR: f"This replaces `{Path(ADR).name}`.\n"},
         }.items()
     },
@@ -283,5 +306,5 @@ def test_a_missing_branch_is_unknown(repo):
     code, fields = stage(repo)
     assert (code, fields["reason"]) == (
         1,
-        f"cannot read {RECORD} on branch design/omlx-axi-skills",
+        f"cannot read {RECORD!a} on branch design/omlx-axi-skills",
     )

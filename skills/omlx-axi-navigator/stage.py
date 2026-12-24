@@ -18,7 +18,8 @@ RECORD = "docs/superpowers/omlx-axi-stage.json"
 WP1_PLAN = "docs/superpowers/plans/2026-12-21-omlx-axi-wp1-value-screen.md"
 ADR = re.compile(r"docs/adr/(\d{4})-[a-z0-9-]+\.md")
 # The screen's reasons all hold "_" or ":", so a plain word is never one.
-REASON = "[a-z]+[_:][A-Za-z_]+"
+REASONS = "(?:, [a-z]+[_:][A-Za-z_]+)*"
+WINDOW = "[A-Za-z0-9._/-]+"
 FORBIDDEN = (
     "model loads, services, settings, runtime code, collection-window changes "
     "and any later package"
@@ -58,9 +59,9 @@ def git(root: Path, path: str, *args: str) -> str:
             encoding="utf-8",
         )
     except UnicodeDecodeError:
-        raise RecordError(f"{path} is not valid UTF-8") from None
+        raise RecordError(f"{path!a} is not valid UTF-8") from None
     if result.returncode:
-        raise RecordError(f"cannot read {path} on branch {BRANCH}")
+        raise RecordError(f"cannot read {path!a} on branch {BRANCH}")
     return result.stdout
 
 
@@ -87,10 +88,14 @@ def load(root: Path) -> dict:
     }:
         raise RecordError(f"{RECORD} must hold stage, windowsClosed and evidence only")
     stage, windows = record["stage"], record["windowsClosed"]
-    if not isinstance(stage, str) or stage not in STAGES:
+    if not isinstance(stage, str):
+        raise RecordError("stage is not a string")
+    if stage not in STAGES:
         raise RecordError(f"no rule covers stage {stage!a}")
-    if type(windows) is not int or windows != (1 if stage == "wp1" else 2):
-        raise RecordError(f"windowsClosed {windows!a} does not fit {stage}")
+    if type(windows) is not int:
+        raise RecordError("windowsClosed is not an integer")
+    if windows != (1 if stage == "wp1" else 2):
+        raise RecordError(f"windowsClosed {windows} does not fit {stage}")
     return record
 
 
@@ -102,34 +107,31 @@ def check_evidence(root: Path, record: dict) -> None:
             raise RecordError(f"evidence for wp1 must be {WP1_PLAN}")
     elif not cited:
         raise RecordError(f"evidence for {stage} must be a record in docs/adr")
-    text = read(root, evidence)
+    read(root, evidence)
     tree = ("ls-tree", "-rz", "--full-tree", "--name-only", f"refs/heads/{BRANCH}")
-    lines = [
+    names = git(root, "docs/adr", *tree, "docs/adr").split("\0")
+    adrs = {name: read(root, name) for name in names if name}
+    verdicts = [
         (name, line)
-        for name in git(root, "docs/adr", *tree, "docs/adr").split("\0")
-        if name
-        for line in read(root, name).split("\n")
+        for name, text in adrs.items()
+        for line in text.split("\n")
+        if "verdict on" in line.lower()
     ]
-    verdicts = [(name, line) for name, line in lines if "verdict on" in line.lower()]
     if stage == "wp1":
         if verdicts:
-            raise RecordError(f"{verdicts[0][0]} already records a verdict")
+            raise RecordError(f"{verdicts[0][0]!a} already records a verdict")
         return
     number = re.compile(rf"(?<!\d){cited[1]}(?!\d)")
-    if re.search("superseded|replaced by", text, re.IGNORECASE) or any(
-        name != evidence
-        and re.search("supersede|replace", line, re.IGNORECASE)
-        and number.search(line)
-        for name, line in lines
-    ):
-        raise RecordError(f"{evidence} is superseded")
+    for name, text in adrs.items():
+        if re.search("supersede|replace", text, re.IGNORECASE) and (
+            name == evidence or number.search(text)
+        ):
+            raise RecordError(f"{evidence} is superseded")
     verdict = stage[len("decision-a-") :]
-    if (
-        len(verdicts) != 1
-        or verdicts[0][0] != evidence
-        or not re.fullmatch(
-            rf"Verdict on \S+: {verdict}(?:, {REASON})*\.", verdicts[0][1]
-        )
+    reasons = "" if verdict == "candidate" else REASONS
+    whole = re.compile(rf"Verdict on {WINDOW}: {verdict}{reasons}\.")
+    if [name for name, _ in verdicts] != [evidence] or not whole.fullmatch(
+        verdicts[0][1]
     ):
         raise RecordError(f"{evidence} does not record exactly one verdict for {stage}")
 
