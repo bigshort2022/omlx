@@ -123,7 +123,9 @@ class _Capture:
 
     def pytest_sessionfinish(self, exitstatus):
         if not self.eligible or (
-            exitstatus == pytest.ExitCode.USAGE_ERROR and not self.ran
+            exitstatus == pytest.ExitCode.USAGE_ERROR
+            and not self.ran
+            and not self.cases
         ):
             self._discard()
             return
@@ -133,10 +135,7 @@ class _Capture:
             with self.partial, locked():
                 if not self.run.exists():
                     return
-                if exitstatus in (
-                    pytest.ExitCode.INTERNAL_ERROR,
-                    pytest.ExitCode.USAGE_ERROR,
-                ):
+                if exitstatus == pytest.ExitCode.INTERNAL_ERROR:
                     return
                 if phase(self.data, datetime.now(UTC)) != "expired":
                     suite = _reduce(self.cases, self.data)

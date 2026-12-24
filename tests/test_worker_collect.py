@@ -396,6 +396,15 @@ def test_mistyped_target_leaves_no_run(home, target):
     assert counts(sweep(NOW)["omlx"]) == (0, 0, 0)
 
 
+def test_import_failure_behind_a_named_test_is_a_complete_run(home):
+    open_window("omlx", home / "omlx", NOW, NOW + DAY, 7)
+    (home / "omlx/test_case.py").write_text("import missing_module\n")
+    run_tests(home, "omlx", "test_case.py::test_private", code=4)
+    info = sweep(NOW + DAY)["omlx"]
+    assert counts(info) == (1, 0, 0)
+    assert info["screen"]["observed"]["arrivals"] == 1
+
+
 @pytest.mark.parametrize("number", [signal.SIGTERM, signal.SIGKILL])
 def test_killed_run_counts_the_failures_seen_before_it_stopped(home, number):
     open_window("omlx", home / "omlx", NOW, NOW + DAY, 7)
