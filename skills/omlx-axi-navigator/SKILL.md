@@ -21,12 +21,12 @@ If you cannot run commands, read `docs/superpowers/omlx-axi-stage.json`, use the
 
 | Stage | Meaning |
 | --- | --- |
-| `wp1` | The screen is built and its window is open. The operator is collecting real test outcomes |
+| `wp1` | The screen is built. The operator is collecting real test outcomes until the window closes |
 | `decision-a-stop` | Not worth building. Runtime work ends |
 | `decision-a-inconclusive` | The data could not decide. The operator chooses |
 | `decision-a-candidate` | Worth reviewing the next package. Nothing may be built yet |
 
-`windowsClosed` also counts an earlier window that was replaced while empty. At `wp1` the current window is still open, whatever that number suggests, so there is no verdict to fetch yet.
+At `wp1`, `windowsClosed` counts an earlier window that was replaced while empty. It never means the current window has closed; only `~/omlx-screen/wp1 status` shows that.
 
 Any later stage has no rule here and reports `unknown`. It needs its own approved plan first. The order of packages is in the [master plan](../../docs/superpowers/plans/2026-12-18-omlx-axi.md#execution-order-and-stop-conditions).
 
