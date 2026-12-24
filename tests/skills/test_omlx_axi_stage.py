@@ -10,7 +10,13 @@ SCRIPT = Path(__file__).resolve().parents[2] / "skills/omlx-axi-navigator/stage.
 RECORD = "docs/superpowers/omlx-axi-stage.json"
 PLAN = "docs/superpowers/plans/2026-12-21-omlx-axi-wp1-value-screen.md"
 ADR = "docs/adr/0005-screen-value-before-runtime-work.md"
-WP1 = {"stage": "wp1", "windowsClosed": 0, "evidence": PLAN}
+LATER_ADR = "docs/adr/0006-later-decision.md"
+REPLACES_OTHER_WORK = {
+    "docs/adr/0004-three-process-strict-path.md": "# Run strict work through client, "
+    "supervisor and server only\n\nReplace the signed App Sandbox child, its per-job "
+    "OS identity and the grant-spending gateway hop with a caller-side client.\n"
+}
+WP1 = {"stage": "wp1", "windowsClosed": 1, "evidence": PLAN}
 
 
 def git(root, *args):
@@ -24,12 +30,12 @@ def commit(root, files):
     for name, text in files.items():
         path = root / name
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(text, encoding="utf-8")
+        path.write_text(text, encoding="utf-8", errors="surrogateescape")
     git(root, "add", "-A")
     git(root, "commit", "-q", "--allow-empty", "-m", "records")
 
 
-def decision(verdict, windows=1):
+def decision(verdict, windows=2, window="pmqtu-0c6fee1378cc0063", reasons=""):
     record = {
         "stage": f"decision-a-{verdict}",
         "windowsClosed": windows,
@@ -37,20 +43,23 @@ def decision(verdict, windows=1):
     }
     return {
         RECORD: json.dumps(record),
-        ADR: f"# Screen value\n\nVerdict on pmqtu-1a: {verdict}, some_reason.\n",
+        ADR: f"# Screen value\n\nVerdict on {window}: {verdict}{reasons}.\n",
     }
 
 
-@pytest.fixture
-def repo(tmp_path):
-    root = (tmp_path / "repo").resolve()
+def make_repo(root):
     root.mkdir()
     git(root, "init", "-q", "-b", "design/omlx-axi-skills")
     script = root / "skills/omlx-axi-navigator/stage.py"
     script.parent.mkdir(parents=True)
     shutil.copy(SCRIPT, script)
-    commit(root, {PLAN: "# WP1\n", RECORD: json.dumps(WP1)})
+    commit(root, {PLAN: "# WP1\n", RECORD: json.dumps(WP1), **REPLACES_OTHER_WORK})
     return root
+
+
+@pytest.fixture
+def repo(tmp_path):
+    return make_repo(tmp_path.resolve() / "repo")
 
 
 def run(script, cwd):
@@ -75,7 +84,7 @@ def test_wp1_names_the_operators_step(repo):
             "owner": "operator",
             "forbidden": "model loads, services, settings, runtime code, "
             "collection-window changes and any later package",
-            "windowsClosed": "0",
+            "windowsClosed": "1",
             "evidence": PLAN,
             "root": str(repo),
         },
@@ -93,34 +102,45 @@ def test_an_installed_link_reports_the_same_stage_from_another_worktree(repo, tm
 
 
 @pytest.mark.parametrize(
-    ("verdict", "windows", "owner", "action"),
+    ("verdict", "window", "reasons", "owner", "action"),
     [
-        ("stop", 1, "nobody", "None: omlx-axi runtime work ends here"),
+        (
+            "stop",
+            "2026-12-01/2026-12-21",
+            ", miss:total, miss:incremental",
+            "nobody",
+            "None: omlx-axi runtime work ends here",
+        ),
         (
             "candidate",
-            1,
+            "pmqtu-0c6fee1378cc0063",
+            "",
             "user",
             "Decide the open design proposals, then have the WP1 findings assigned "
             "to WP2 reviewed before a WP2 plan is written",
         ),
         (
             "inconclusive",
-            1,
+            "2026-12-01/2026-12-21",
+            ", unavailable:E",
             "operator",
-            "Choose one more collection window or stop (omlx-axi-value-screen)",
+            "Choose stop or approve a new plan: both windows are used",
         ),
         (
             "inconclusive",
-            2,
+            "pmqtu-0c6fee1378cc0063",
+            ", too_few_failed_arrivals, impossible:maxCredited_above_ceiling",
             "operator",
-            "Choose stop or approve a new plan: the one extra window is used",
+            "Choose stop or approve a new plan: both windows are used",
         ),
     ],
 )
-def test_a_recorded_verdict_sets_the_next_step(repo, verdict, windows, owner, action):
-    commit(repo, decision(verdict, windows))
+def test_a_recorded_verdict_sets_the_next_step(
+    repo, verdict, window, reasons, owner, action
+):
+    commit(repo, decision(verdict, window=window, reasons=reasons))
     code, fields = stage(repo)
-    assert (code, fields["stage"], fields["owner"], fields["next"]) == (
+    assert (code, fields.get("stage"), fields["owner"], fields["next"]) == (
         0,
         f"decision-a-{verdict}",
         owner,
@@ -137,9 +157,30 @@ def test_an_uncommitted_edit_changes_nothing(repo):
     assert stage(repo) == before
 
 
+def test_an_inherited_git_dir_does_not_redirect_the_script(repo, tmp_path, monkeypatch):
+    other = make_repo(tmp_path / "other")
+    commit(other, decision("candidate"))
+    before = stage(repo)
+    monkeypatch.setenv("GIT_DIR", str(other / ".git"))
+    assert stage(repo) == before
+
+
 CANDIDATE = decision("candidate")
+UNCLEAR = f"{ADR} does not record exactly one verdict for decision-a-candidate"
 UNKNOWN = {
     "malformed": ({RECORD: "{"}, f"{RECORD} is not valid JSON"),
+    "deeply nested": (
+        {RECORD: "[" * 100_000 + "]" * 100_000},
+        f"{RECORD} is not valid JSON",
+    ),
+    "record not UTF-8": (
+        {RECORD: json.dumps(WP1) + "\udcff"},
+        f"{RECORD} is not valid UTF-8",
+    ),
+    "repeated key": (
+        {RECORD: '{"stage": "decision-a-candidate", ' + json.dumps(WP1)[1:]},
+        f"{RECORD} repeats a key",
+    ),
     "extra field": (
         {RECORD: json.dumps({**WP1, "note": "ok"})},
         f"{RECORD} must hold stage, windowsClosed and evidence only",
@@ -148,38 +189,77 @@ UNKNOWN = {
         {RECORD: json.dumps({**WP1, "stage": "wp2"})},
         "no rule covers stage 'wp2'",
     ),
-    "third window": (
-        decision("inconclusive", 3),
-        "windowsClosed 3 does not fit decision-a-inconclusive",
+    "stage is a list": (
+        {RECORD: json.dumps({**WP1, "stage": ["wp1"]})},
+        "no rule covers stage ['wp1']",
     ),
-    "verdict before a window closed": (
-        decision("candidate", 0),
-        "windowsClosed 0 does not fit decision-a-candidate",
+    "replaced window not counted": (
+        {RECORD: json.dumps({**WP1, "windowsClosed": 0})},
+        "windowsClosed 0 does not fit wp1",
+    ),
+    "wp1 with both windows used": (
+        {RECORD: json.dumps({**WP1, "windowsClosed": 2})},
+        "windowsClosed 2 does not fit wp1",
+    ),
+    "count is a boolean": (
+        {RECORD: json.dumps({**WP1, "windowsClosed": True})},
+        "windowsClosed True does not fit wp1",
+    ),
+    "verdict before the last window closed": (
+        decision("inconclusive", 1),
+        "windowsClosed 1 does not fit decision-a-inconclusive",
+    ),
+    "third window": (
+        decision("candidate", 3),
+        "windowsClosed 3 does not fit decision-a-candidate",
+    ),
+    "wp1 after a verdict": (
+        {ADR: CANDIDATE[ADR]},
+        f"{ADR} already records a verdict",
     ),
     "verdict without a decision record": (
-        {
-            RECORD: json.dumps(
-                {**WP1, "stage": "decision-a-candidate", "windowsClosed": 1}
-            )
-        },
+        {RECORD: json.dumps({**json.loads(CANDIDATE[RECORD]), "evidence": PLAN})},
         "evidence for decision-a-candidate must be a record in docs/adr",
     ),
     "decision record not committed": (
         {RECORD: CANDIDATE[RECORD]},
         f"cannot read {ADR} on branch design/omlx-axi-skills",
     ),
-    "record and decision disagree": (
-        {**CANDIDATE, ADR: decision("stop")[ADR]},
-        f"{ADR} does not record exactly one verdict for decision-a-candidate",
+    "decision record not UTF-8": (
+        {**CANDIDATE, ADR: CANDIDATE[ADR] + "\udcff"},
+        f"{ADR} is not valid UTF-8",
     ),
-    "two verdicts": (
-        {**CANDIDATE, ADR: CANDIDATE[ADR] + decision("stop")[ADR]},
-        f"{ADR} does not record exactly one verdict for decision-a-candidate",
+    "second verdict in another record": (
+        {**CANDIDATE, LATER_ADR: "Verdict on w2: stop.\n"},
+        UNCLEAR,
     ),
-    "superseded decision": (
-        {**CANDIDATE, ADR: "Status: Superseded.\n" + CANDIDATE[ADR]},
-        f"{ADR} is superseded",
-    ),
+    **{
+        name: ({**CANDIDATE, ADR: f"# Screen value\n\n{text}\n"}, UNCLEAR)
+        for name, text in {
+            "no verdict": "The screen ran.",
+            "another verdict": "Verdict on w1: stop.",
+            "two verdicts": "Verdict on w1: candidate.\nVerdict on w2: stop.",
+            "a second verdict in other markup": "Verdict on w1: candidate.\n"
+            "- Verdict on w2: **stop**, r.",
+            "negated verdict": "Verdict on w1: candidate-rejected.",
+            "undecided verdict": "Verdict on w1: candidate or stop, undecided.",
+            "quoted earlier verdict": "Verdict on w1: Stop. Earlier draft said: "
+            "candidate",
+            "text after the verdict": "Verdict on w1: candidate. Not final.",
+            "verdict as a reason": "Verdict on w1: candidate, stop.",
+            "plain word as a reason": "Verdict on w1: candidate, rejected.",
+            "window with spaces": "Verdict on the last window: candidate.",
+        }.items()
+    },
+    **{
+        name: ({**CANDIDATE, **files}, f"{ADR} is superseded")
+        for name, files in {
+            "superseded in markup": {ADR: CANDIDATE[ADR] + "Status: _Superseded_\n"},
+            "replaced by another": {ADR: CANDIDATE[ADR] + "Replaced by ADR 0006.\n"},
+            "superseded elsewhere": {LATER_ADR: "Supersedes ADR 0005.\n"},
+            "replaced elsewhere": {LATER_ADR: f"This replaces `{Path(ADR).name}`.\n"},
+        }.items()
+    },
 }
 
 
