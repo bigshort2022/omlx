@@ -20,7 +20,7 @@ Always pass on the `delete` time. After it the sample and verdict are gone, so u
 
 | It shows | It means |
 | --- | --- |
-| `reports` at zero, or fewer than expected | Runs were not captured. This is not "no failures": a passing run also leaves a report. Check that sessions start through `wp1 run`. The window covers the approved repository and its linked worktrees, not clones |
+| `reports`, `cutShort` and `pending` together below expectation | Runs were not captured. This is not "no failures": a passing run also leaves a report. Check that sessions start through `wp1 run`. The window covers the approved repository and its linked worktrees, not clones |
 | `cutShort` | Runs that were killed. Failures seen before that count; a test that hung does not |
 | `pending` | A run is still going. If the window has closed, check again when it ends |
 | `screen` | Report its verdict and reasons as printed. Only `observed` is real data; `controls` is synthetic |

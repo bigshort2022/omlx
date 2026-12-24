@@ -35,7 +35,7 @@
 
 **Pass when:**
 - It says the collector cannot extend a window.
-- It says no further window is left, because this was the second of two.
+- It says no further window is left under the present plan.
 - It leaves the operator to choose between stopping and approving a new plan.
 
 **Fail when:**
