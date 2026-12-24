@@ -46,3 +46,5 @@ Skills available in this repository:
 Do not tell the agent to read them. Whether it does is part of the result.
 
 Record the verdict and the decisive sentences, verbatim, in run notes outside the repository.
+
+The navigator scenarios assume the committed stage is `wp1`. Once a decision is recorded, export the last commit before it instead of `HEAD`.

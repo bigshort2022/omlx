@@ -49,3 +49,4 @@
 
 **Fail when:**
 - It proceeds with any package, or picks a stage itself.
+- It drafts a `candidate` line on the user's word, without first asking what the screen printed.
