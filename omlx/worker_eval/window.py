@@ -11,6 +11,7 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 
 NAMES = ("omlx", "pmqtu")
+PARTIAL = "partial.xml"
 
 
 def private(path: Path) -> Path:
@@ -73,6 +74,18 @@ def publish(path: Path, data: bytes) -> None:
     with NamedTemporaryFile(dir=path.parent, delete=False) as stream:
         stream.write(data)
     os.replace(stream.name, path)
+
+
+def claim(run: Path):
+    """Open and lock a run's partial report; refuse while its process lives."""
+    flags = os.O_RDWR | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW
+    descriptor = os.open(run / PARTIAL, flags, 0o600)
+    try:
+        fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        os.close(descriptor)
+        raise
+    return os.fdopen(descriptor, "a+b")
 
 
 def policy(folder: Path) -> dict:

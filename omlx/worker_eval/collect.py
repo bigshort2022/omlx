@@ -24,6 +24,8 @@ from .screen import (
 )
 from .window import (
     NAMES,
+    PARTIAL,
+    claim,
     locked,
     phase,
     policy,
@@ -181,12 +183,30 @@ def _usage(folder, data, source, observed):
     publish(folder / "population.json", raw)
 
 
+def _recover(run):
+    try:
+        stream = claim(run)
+    except BlockingIOError:
+        return
+    with stream:
+        stream.seek(0)
+        cases = [line for line in stream if line.endswith(b"\n")]
+    publish(run / "report.xml", b"".join((b"<testsuite>", *cases, b"</testsuite>")))
+
+
 def _status(folder, data, now):
     info = {key: data[key] for key in ("window", "start", "end", "delete")}
     info["state"] = phase(data, now)
     runs = [private(path) for path in folder.glob("run-*")]
-    reports = [path / "report.xml" for path in runs if (path / "report.xml").is_file()]
-    info["reports"] = len(reports)
+    for run in runs:
+        if not os.path.lexists(run / "report.xml"):
+            _recover(run)
+    reports = [
+        run / "report.xml" for run in runs if os.path.lexists(run / "report.xml")
+    ]
+    cut_short = sum((path.parent / PARTIAL).exists() for path in reports)
+    info["reports"] = len(reports) - cut_short
+    info["cutShort"] = cut_short
     info["pending"] = len(runs) - len(reports)
     population = folder / "population.json"
     info["usage"] = population.exists()

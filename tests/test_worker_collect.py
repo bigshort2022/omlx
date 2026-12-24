@@ -4,9 +4,13 @@
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
+import time
+from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
+from xml.etree import ElementTree as ET
 
 import pytest
 
@@ -14,6 +18,16 @@ from omlx.worker_eval.collect import install, open_window, sweep
 
 NOW = datetime.now(UTC).replace(microsecond=0)
 DAY = timedelta(days=1)
+FAIL = "def test_private(): raise ValueError('private-message')\n"
+HANG = (
+    "import os, pathlib, time\n"
+    "def hang():\n"
+    "    pathlib.Path('started').touch()\n"
+    "    for _ in range(3000):\n"
+    "        if pathlib.Path('release').exists(): return\n"
+    "        time.sleep(0.01)\n"
+    "def test_hang(): hang()\n"
+)
 
 
 @pytest.fixture
@@ -55,6 +69,35 @@ def run_tests(home, name, *args, code=1):
 
 def window(home, name="omlx"):
     return home / "omlx-screen/windows" / name
+
+
+@contextmanager
+def hanging_run(home, *args, ready=("started",)):
+    repo = home / "omlx"
+    process = subprocess.Popen(
+        [home / "omlx-screen/wp1", "run", sys.executable, "-m", "pytest", *args],
+        cwd=repo,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    try:
+        deadline = time.monotonic() + 30
+        while not all((repo / name).exists() for name in ready):
+            assert process.poll() is None and time.monotonic() < deadline
+            time.sleep(0.01)
+        yield process
+    finally:
+        (repo / "release").touch()
+        process.wait(timeout=60)
+
+
+def stop(process, number=signal.SIGKILL):
+    process.send_signal(number)
+    assert process.wait(timeout=30) == -number
+
+
+def counts(info):
+    return info["reports"], info["cutShort"], info["pending"]
 
 
 def test_real_runs_preserve_exit_and_original_report_and_keep_only_rule_inputs(home):
@@ -334,14 +377,142 @@ def test_closed_window_accepts_matching_usage_and_purge_is_scoped(home):
     assert usage.exists()
 
 
-def test_pending_or_corrupt_capture_cannot_produce_a_partial_decision(home):
+def test_redirected_or_corrupt_capture_cannot_produce_a_partial_decision(home):
     open_window("omlx", home / "omlx", NOW - 2 * DAY, NOW - DAY, 7)
-    run = window(home) / "run-one"
-    run.mkdir(mode=0o700)
-    assert sweep(NOW)["omlx"]["screen"]["verdict"] == "invalid"
-    (run / "report.xml").write_text("<private-invalid")
+    report = window(home) / "run-one/report.xml"
+    report.parent.mkdir(mode=0o700)
+    report.symlink_to(home / "missing.xml")
+    assert sweep(NOW)["omlx"]["screen"]["reasons"] == ["incomplete_capture"]
+    report.unlink()
+    report.write_text("<private-invalid")
     result = sweep(NOW)["omlx"]["screen"]
     assert result["verdict"] == "invalid" and "private" not in str(result)
+
+
+@pytest.mark.parametrize("target", ["missing.py", "test_case.py::test_missing"])
+def test_mistyped_target_leaves_no_run(home, target):
+    open_window("omlx", home / "omlx", NOW, NOW + DAY, 7)
+    run_tests(home, "omlx", target, code=4)
+    assert counts(sweep(NOW)["omlx"]) == (0, 0, 0)
+
+
+@pytest.mark.parametrize("number", [signal.SIGTERM, signal.SIGKILL])
+def test_killed_run_counts_the_failures_seen_before_it_stopped(home, number):
+    open_window("omlx", home / "omlx", NOW, NOW + DAY, 7)
+    (home / "omlx/test_case.py").write_text(
+        f"{FAIL}def test_orphan():\n"
+        "    if os.fork() == 0:\n"
+        "        hang()\n"
+        "        os._exit(0)\n"
+        f"{HANG}"
+    )
+    with hanging_run(home) as process:
+        stop(process, number)
+        info = sweep(NOW + DAY)["omlx"]
+    assert counts(info) == (0, 1, 0)
+    assert info["screen"]["reasons"] == ["no_measured_population"]
+    observed = info["screen"]["observed"]
+    assert (observed["arrivals"], observed["repeatsDropped"]) == (1, 0)
+    assert counts(sweep(NOW + DAY)["omlx"]) == (0, 1, 0)
+    (partial,) = window(home).glob("run-*/partial.xml")
+    assert partial.stat().st_mode & 0o777 == 0o600
+    assert "private" not in partial.read_text()
+
+
+def test_dead_run_drops_only_an_unfinished_last_line(home):
+    open_window("omlx", home / "omlx", NOW - 2 * DAY, NOW - DAY, 7)
+    (window(home) / "run-early").mkdir(mode=0o700)
+    run = window(home) / "run-late"
+    run.mkdir(mode=0o700)
+    (run / "partial.xml").write_text(
+        '<testcase name="x"><failure type="" /></testcase>\n<testcase name="y"><fail'
+    )
+    for _ in range(2):
+        info = sweep(NOW)["omlx"]
+        assert counts(info) == (0, 2, 0)
+        assert info["screen"]["observed"]["arrivals"] == 1
+
+
+def test_internal_error_counts_as_cut_short(home):
+    open_window("omlx", home / "omlx", NOW, NOW + DAY, 7)
+    (home / "omlx/conftest.py").write_text(
+        "def pytest_runtest_logstart(nodeid): assert 'green' not in nodeid\n"
+    )
+    run_tests(home, "omlx", code=3)
+    info = sweep(NOW + DAY)["omlx"]
+    assert counts(info) == (0, 1, 0)
+    assert info["screen"]["observed"]["arrivals"] == 1
+
+
+def test_only_a_run_still_going_blocks_the_verdict(home):
+    open_window("omlx", home / "omlx", NOW, NOW + DAY, 7)
+    (home / "omlx/test_case.py").write_text(FAIL + HANG)
+    with hanging_run(home):
+        info = sweep(NOW + DAY)["omlx"]
+        assert counts(info) == (0, 0, 1)
+        assert info["screen"]["reasons"] == ["incomplete_capture"]
+    info = sweep(NOW + DAY)["omlx"]
+    assert counts(info) == (1, 0, 0)
+    assert info["screen"]["reasons"] == ["no_measured_population"]
+
+
+@pytest.mark.parametrize("args", [(), ("-n", "2")])
+def test_killed_run_with_outside_tests_is_never_counted(home, args):
+    open_window("omlx", home / "omlx", NOW, NOW + DAY, 7)
+    (home / "other/test_case.py").unlink()
+    (home / "other/test_nested.py").write_text(HANG)
+    (home / "omlx/nested").symlink_to(home / "other", target_is_directory=True)
+    with hanging_run(home, *args) as process:
+        stop(process)
+    assert counts(sweep(NOW)["omlx"]) == (0, 0, 0)
+
+
+def test_killed_xdist_run_counts_failures_and_worker_crashes(home):
+    open_window("omlx", home / "omlx", NOW, NOW + DAY, 7)
+    (home / "omlx/conftest.py").write_text(
+        "import os, pathlib, pytest\n"
+        "if 'PYTEST_XDIST_WORKER' not in os.environ:\n"
+        "    def seen(nodeid): pathlib.Path(nodeid.split('::')[1]).touch()\n"
+        "    @pytest.hookimpl(trylast=True)\n"
+        "    def pytest_runtest_logfinish(nodeid): seen(nodeid)\n"
+        "    @pytest.hookimpl(trylast=True)\n"
+        "    def pytest_runtest_logreport(report):\n"
+        "        if report.when == '???': seen(report.nodeid)\n"
+    )
+    (home / "omlx/test_case.py").write_text(
+        f"{FAIL}def test_crash(): os._exit(1)\n{HANG}"
+    )
+    ready = ("started", "test_private", "test_crash")
+    with hanging_run(home, "-n", "2", ready=ready) as process:
+        stop(process)
+        info = sweep(NOW + DAY)["omlx"]
+    assert counts(info) == (0, 1, 0)
+    observed = info["screen"]["observed"]
+    assert (observed["arrivals"], observed["repeatsDropped"]) == (2, 0)
+
+
+def test_call_and_teardown_failure_has_one_token_in_complete_and_killed_runs(home):
+    repo = home / "omlx"
+    open_window("omlx", repo, NOW, NOW + DAY, 7)
+    (repo / "test_case.py").write_text(
+        "import pytest\n@pytest.fixture\ndef resource():\n"
+        "    yield\n    raise TimeoutError('private')\n"
+        f"def test_private(resource): raise ValueError('private')\n{HANG}"
+    )
+    (repo / "release").touch()
+    run_tests(home, "omlx")
+    (repo / "release").unlink()
+    (repo / "started").unlink()
+    with hanging_run(home) as process:
+        stop(process)
+    info = sweep(NOW + DAY)["omlx"]
+    assert counts(info) == (1, 1, 0)
+    first, second = (
+        [ET.tostring(case).strip() for case in ET.parse(path).iter("testcase")]
+        for path in window(home).glob("run-*/report.xml")
+    )
+    assert first == second and len(first) == 1
+    assert info["screen"]["observed"]["repeatsDropped"] == 1
 
 
 def test_window_scope_cannot_be_reused_or_redirected(home):
