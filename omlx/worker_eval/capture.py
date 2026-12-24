@@ -14,7 +14,7 @@ import pytest
 from _pytest.junitxml import LogXML
 
 from .junit import arrivals_from_junit, failure_key
-from .window import NAMES, locked, phase, policy, publish, windows
+from .window import NAMES, locked, phase, policy, publish, repository, windows
 
 
 def _inside(path, repo):
@@ -103,7 +103,8 @@ def pytest_configure(config):
     ):
         return
     repo = config.rootpath.resolve()
-    if not _inside(Path.cwd(), repo) or not (repo / ".git").exists():
+    shared = repository(repo)
+    if shared is None or not _inside(Path.cwd(), repo):
         return
     if not all(_inside(Path(arg.split("::", 1)[0]), repo) for arg in config.args):
         return
@@ -115,7 +116,7 @@ def pytest_configure(config):
                 if not folder.exists():
                     continue
                 data = policy(folder)
-                if data["repo"] != str(repo):
+                if data["repo"] != str(shared):
                     continue
                 if phase(data, datetime.now(UTC)) == "active":
                     run = Path(mkdtemp(dir=folder, prefix="run-"))

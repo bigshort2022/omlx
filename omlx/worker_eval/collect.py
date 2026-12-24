@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Manage opt-in, per-checkout WP1 evidence without importing pytest or MLX."""
+"""Manage opt-in, per-repository WP1 evidence without importing pytest or MLX."""
 
 import argparse
 import json
@@ -29,6 +29,7 @@ from .window import (
     policy,
     private,
     publish,
+    repository,
     validate_limits,
     windows,
 )
@@ -128,10 +129,11 @@ def _schedule():
 def open_window(
     name: str, repo: Path, start: datetime, end: datetime, keep: int
 ) -> None:
-    """Approve one exact root and a fixed UTC interval; never extend an existing window."""
+    """Approve one repository and a fixed UTC interval; never extend a window."""
     repo = repo.resolve(strict=True)
     base = windows()
-    if name not in NAMES or not (repo / ".git").exists() or base.is_relative_to(repo):
+    shared = repository(repo)
+    if name not in NAMES or shared is None or base.is_relative_to(repo):
         raise ValueError("invalid checkout")
     if start.tzinfo is None or end.tzinfo is None or not 1 <= keep <= 30:
         raise ValueError("invalid limits")
@@ -139,14 +141,14 @@ def open_window(
     delete = start + timedelta(days=keep)
     validate_limits(start, end, delete)
     for other in NAMES:
-        if (base / other).exists() and policy(base / other)["repo"] == str(repo):
-            raise ValueError("checkout already approved")
+        if (base / other).exists() and policy(base / other)["repo"] == str(shared):
+            raise ValueError("repository already approved")
     fixtures, changed = _load_fixtures(FIXTURES)
     if changed:
         raise ValueError("changed fixtures")
     data = {
         "window": f"{name}-{secrets.token_hex(8)}",
-        "repo": str(repo),
+        "repo": str(shared),
         "start": start.isoformat(),
         "end": end.isoformat(),
         "delete": delete.isoformat(),

@@ -25,6 +25,26 @@ def private(path: Path) -> Path:
     return path
 
 
+def repository(checkout: Path) -> Path | None:
+    """Return the Git directory a main checkout shares with its linked worktrees.
+
+    A worktree counts only when Git's record points back to it, so clones, submodules
+    and copied folders never join another repository's window.
+    """
+    marker = checkout / ".git"
+    if marker.is_dir():
+        return marker.resolve()
+    try:
+        link = marker.read_text().removeprefix("gitdir:").strip()
+        record = (checkout / link).resolve()
+        back = (record / (record / "gitdir").read_text().strip()).resolve()
+    except (OSError, ValueError):
+        return None
+    if record.parent.name != "worktrees" or back != marker.resolve():
+        return None
+    return record.parent.parent
+
+
 def windows() -> Path:
     """Return the operator's private window store."""
     return private(private(Path.home() / "omlx-screen") / "windows")

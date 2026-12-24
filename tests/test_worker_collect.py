@@ -3,6 +3,7 @@
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 from datetime import UTC, datetime, timedelta
@@ -181,6 +182,58 @@ def test_xdist_controller_captures_once_and_nested_checkouts_are_excluded(home):
     run_tests(home, "omlx", "-n", "2")
     assert sweep(NOW)["omlx"]["reports"] == 1
     assert sweep(NOW + DAY)["omlx"]["screen"]["observed"]["abstained"] == 1
+
+
+def git(repo, *args):
+    identity = ("-c", "user.name=t", "-c", "user.email=t@example.invalid")
+    subprocess.run(["git", *identity, *args], cwd=repo, check=True, capture_output=True)
+
+
+@pytest.fixture
+def worktrees(home):
+    repo = home / "omlx"
+    git(repo, "init", "-q")
+    git(repo, "add", ".")
+    git(repo, "commit", "-qm", "start")
+    for path in (repo / ".worktrees/inside", home / "outside"):
+        git(repo, "worktree", "add", "-q", "--detach", path)
+    return repo
+
+
+@pytest.mark.parametrize("approved", ["omlx", "outside"])
+def test_one_window_covers_a_repository_and_its_linked_worktrees(
+    home, worktrees, approved
+):
+    open_window("omlx", home / approved, NOW, NOW + DAY, 7)
+    for name in ("omlx", "omlx/.worktrees/inside", "outside"):
+        run_tests(home, name)
+    run_tests(home, "outside", "-n", "2")
+    assert sweep(NOW)["omlx"]["reports"] == 4
+    observed = sweep(NOW + DAY)["omlx"]["screen"]["observed"]
+    assert (observed["arrivals"], observed["repeatsDropped"]) == (1, 3)
+    for name in ("omlx", "omlx/.worktrees/inside", "outside"):
+        with pytest.raises(ValueError):
+            open_window("pmqtu", home / name, NOW, NOW + DAY, 7)
+
+
+def test_only_worktrees_git_links_both_ways_are_covered(home, worktrees):
+    open_window("omlx", worktrees, NOW, NOW + DAY, 7)
+    git(home, "clone", "-q", worktrees, "clone")
+    shutil.copytree(home / "outside", home / "copied")
+    shutil.copytree(home / "other", home / "submodule")
+    (home / "submodule/.git").rmdir()
+    (worktrees / ".git/modules/submodule").mkdir(parents=True)
+    (home / "submodule/.git").write_text("gitdir: ../omlx/.git/modules/submodule\n")
+    shutil.copytree(home / "outside", home / "dangling")
+    (home / "dangling/.git").write_text("gitdir: /missing/.git/worktrees/gone\n")
+    for name in ("clone", "copied", "submodule", "dangling"):
+        run_tests(home, name)
+        assert sweep(NOW)["omlx"]["reports"] == 0, name
+    run_tests(home, "omlx", ".worktrees/inside/test_case.py")
+    run_tests(home, "omlx", "--rootdir=.", ".worktrees/inside/test_case.py")
+    assert sweep(NOW)["omlx"]["reports"] == 0
+    with pytest.raises(ValueError):
+        open_window("pmqtu", home / "copied", NOW, NOW + DAY, 7)
 
 
 def test_missing_approval_does_not_change_pytest_or_create_reports(home):

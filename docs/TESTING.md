@@ -310,9 +310,9 @@ Run `python -m omlx.worker_eval.screen tests/fixtures/worker --junit RUN.xml` to
 
 ### Collect ordinary pytest results on macOS
 
-Use a separate approved window for each exact checkout. Include consecutive ordinary test runs OMP would have triaged, not manufactured failures. Record the parent build, checker, deadlines and inclusion policy before opening. Keep `~/omlx-screen` private and outside sync. Never commit or upload reports or counters.
+Use a separate approved window for each repository. It covers the main checkout and every worktree Git links to it, whichever of them you open. Include consecutive ordinary test runs OMP would have triaged, not manufactured failures. Record the parent build, checker, deadlines and inclusion policy before opening. Keep `~/omlx-screen` private and outside sync. Never commit or upload reports or counters.
 
-From the reviewed checkout, install the frozen collector once with a long-lived Python 3.11-3.13 interpreter. Open only approved roots, then register the per-user LaunchAgent:
+From the reviewed checkout, install the frozen collector once with a long-lived Python 3.11-3.13 interpreter. Open only approved repositories, then register the per-user LaunchAgent:
 
 ```bash
 python3.12 -S -m omlx.worker_eval.collect install
@@ -323,7 +323,7 @@ wp1="$HOME/omlx-screen/wp1"
 "$wp1" status
 ```
 
-Use `~/omlx-screen/wp1 run omp` to opt in a session, or prefix a normal pytest command with `~/omlx-screen/wp1 run`. The plugin processes failures in memory, preserving runner-owned reports. Reduced JUnit contains opaque, window-specific failure IDs and recognized types only. Reordering diagnostics does not create a new failure. Other worktrees, isolated interpreters, disabled plugin autoload, `--collect-only` and `--pyargs` are excluded. Compare `status` with expected run counts before relying on the sample.
+Use `~/omlx-screen/wp1 run omp` to opt in a session, or prefix a normal pytest command with `~/omlx-screen/wp1 run`. The plugin processes failures in memory, preserving runner-owned reports. Reduced JUnit contains opaque, window-specific failure IDs and recognized types only. Reordering diagnostics does not create a new failure, and neither does the same failure in a second worktree. Clones, submodules, copied worktrees, nested repositories, isolated interpreters, disabled plugin autoload, `--collect-only` and `--pyargs` are excluded. Compare `status` with expected run counts before relying on the sample.
 
 Collection lasts up to 14 days. `open` accepts timezone-aware `--start` and `--end`. To bring an active cutoff forward, use `"$wp1" shorten omlx --confirm WINDOW_ID --end TIMESTAMP` with a future ISO timestamp including the offset. This preserves collected evidence and the original deletion deadline. At the cutoff, new runs stop. Screening occurs at the next 15-minute check while logged in, at login, or on `status`. Pending reports block a verdict.
 
