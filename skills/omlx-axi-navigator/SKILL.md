@@ -9,7 +9,7 @@ The stage is a decision the user recorded. Read it every time; never work it out
 
 ## Steps
 
-1. Run `python3 stage.py` with the full path to this skill's folder. It works from any checkout.
+1. Run `python3 <this skill's folder>/stage.py`, with the folder's full path and no arguments. It works from any checkout.
 2. If it exits with an error or prints `stage: unknown`, stop. Give the user the `reason:` and ask them to correct the record.
 3. Otherwise `next:` is the only permitted step, `owner:` says who takes it and `forbidden:` lists what nobody may do at this stage.
 4. If the owner is not an agent, prepare what they need and hand it over. Do not take their step.
