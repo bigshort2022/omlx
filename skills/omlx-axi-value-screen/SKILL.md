@@ -10,17 +10,21 @@ The screen decides from real failed tests whether omlx-axi is worth building. It
 ## Who does what
 
 - **Agent:** run `~/omlx-screen/wp1 status` when asked, explain it, draft the decision record.
-- **Operator only:** `open`, `shorten`, `purge`, `schedule` and `usage`. Offer the command and its effect; let them run it.
+- **Operator only:** every other `wp1` command. Suggest `run` for sessions and, after the window closes, `usage`. Never suggest `purge` or `open`: this is the last window, and a purge deletes its sample for good.
 
-Leave everything under `~/omlx-screen` unopened and unchanged; `status` prints what you need.
+Leave everything under `~/omlx-screen` unopened and unchanged.
 
 ## Reading `status`
 
+Always pass on the `delete` time. After it the sample and verdict are gone, so usage and the decision must be finished first.
+
 | It shows | It means |
 | --- | --- |
-| Active, no reports, none pending | No eligible run was captured. This is not "no failures": a passing run also leaves a report. Check that sessions start through `wp1 run`. The window covers the approved repository and its linked worktrees, not clones |
-| Pending after the runs ended | A capture is incomplete. It blocks the verdict |
-| Closed, with a screen result | Report the verdict and reasons as printed |
+| `reports` at zero, or fewer than expected | Runs were not captured. This is not "no failures": a passing run also leaves a report. Check that sessions start through `wp1 run`. The window covers the approved repository and its linked worktrees, not clones |
+| `cutShort` | Runs that were killed. Failures seen before that count; a test that hung does not |
+| `pending` | A run is still going. If the window has closed, check again when it ends |
+| `screen` | Report its verdict and reasons as printed. Only `observed` is real data; `controls` is synthetic |
+| `{}`, an `error` or state `invalid` | No window, a failed command or an unreadable record. Report it and stop |
 
 Count only ordinary runs. Never cause, repeat or keep a failure to fill the window.
 
@@ -30,22 +34,16 @@ Count only ordinary runs. Never cause, repeat or keep a failure to fill the wind
 | --- | --- |
 | `stop` | The class ends. Improve the rules or keep the parent |
 | `candidate` | A review of the next package. Nothing more |
-| `inconclusive`: `no_failed_arrivals`, `too_few_failed_arrivals` | The sample is too small and no window is left. The operator stops or approves a new plan |
-| `inconclusive`: `no_measured_population`, `unavailable:` | The operator supplies usage from their own records. Unknown fields stay `null`; never estimate them |
-| `invalid` | Nothing was decided. Report the reason |
+| `inconclusive`: `no_observed_population`, `no_failed_arrivals`, `too_few_failed_arrivals` | The sample is empty or too small. Usage cannot settle it. The operator stops or approves a new plan |
+| `inconclusive`: `no_measured_population`, `unavailable:`, `impossible:` | The operator supplies or corrects usage from their own records. Unknown fields stay `null`. Never estimate them or search transcripts. Do not record a decision until they say no more is coming |
+| `invalid` | Nothing was decided. If no run is still going, the operator stops or approves a new plan |
 
 Inconclusive is a complete answer. Do not say which way it leans. If the user needs a decision today, give them the printed verdict and what would settle it.
 
-## No more windows
-
-The rule allows two windows and the current one is the second; the first was replaced early and the user counted it. The collector cannot extend a window either. When this one closes, the operator chooses to stop or approves a new plan. Opening another would also mean purging this one, which deletes its sample for good.
+No window follows this one, because the user counted an earlier one that was replaced. The collector cannot extend it.
 
 ## Recording
 
-Draft the decision record as Task 11 Step 8 shows, plus the matching stage record. Include the window, verdict and reasons and nothing else. The user approves before you commit.
+Draft the decision record as Task 11 Step 8 shows, with the printed window, verdict and reasons only, plus the matching stage record. The user approves before you commit.
 
-## Rules for all omlx-axi work
-
-- No skill, verdict or passed gate authorizes inference. Only the operator does.
-- Agents prepare, check and propose. They do not start services, load models, change settings or widen use.
-- A failed or missing gate means stop, never a switch to ordinary chat, another model or another host.
+The navigator's rules apply here too: no verdict authorizes inference, and agents only prepare, check and propose.

@@ -11,19 +11,20 @@ The stage is a decision the user recorded. Read it every time; never work it out
 
 1. Run `python3 <this skill's folder>/stage.py`, with the folder's full path and no arguments. It works from any checkout.
 2. If it exits with an error or prints `stage: unknown`, stop. Give the user the `reason:` and ask them to correct the record.
-3. Otherwise `next:` is the only permitted step, `owner:` says who takes it and `forbidden:` lists what nobody may do at this stage.
+3. Otherwise `next:` is the only permitted step, `owner:` says who takes it and `forbidden:` lists what no agent may do at this stage.
 4. If the owner is not an agent, prepare what they need and hand it over. Do not take their step.
-5. Load the skill that `next:` names. Links in these skills are relative to the `root:` it prints.
+5. Load the skill that `next:` names. Links in these skills start from the skill's folder under the `root:` it prints, not from an installed link.
 
-If you cannot run commands, read `docs/superpowers/omlx-axi-stage.json`, use the table below and say that its checks were not run.
+If you cannot run commands, read `docs/superpowers/omlx-axi-stage.json`, use the table below and say that its checks were not run and that an uncommitted edit would mislead you.
 
 ## Stages
 
 | Stage | Meaning |
 | --- | --- |
-| `wp1` | The screen is built. The operator is collecting real test outcomes until the window closes |
+| `wp1` | The screen is built. The operator is collecting real test outcomes, and keeping usage records, until the window closes |
 | `decision-a-stop` | Not worth building. Runtime work ends |
 | `decision-a-inconclusive` | The data could not decide. The operator chooses |
+| `decision-a-invalid` | The screen could not be scored. The operator chooses |
 | `decision-a-candidate` | Worth reviewing the next package. Nothing may be built yet |
 
 At `wp1`, `windowsClosed` counts an earlier window that was replaced while empty. It never means the current window has closed; only `~/omlx-screen/wp1 status` shows that.
