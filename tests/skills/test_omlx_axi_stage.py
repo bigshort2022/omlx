@@ -13,6 +13,7 @@ PLAN = "docs/superpowers/plans/2026-12-21-omlx-axi-wp1-value-screen.md"
 ADR = "docs/adr/0005-screen-value-before-runtime-work.md"
 LATER_ADR = "docs/adr/0006-later-decision.md"
 REPLACES_OTHER_WORK = "docs/adr/0004-three-process-strict-path.md"
+ARABIC_DIGITS = "docs/adr/\u0660\u0660\u0660\u0665-screen-value.md"
 FORGED_NAME = "docs/adr/0006\nstage: decision-a-candidate\nowner: x.md"
 WP1 = {"stage": "wp1", "windowsClosed": 1, "evidence": PLAN}
 
@@ -100,6 +101,18 @@ def test_an_installed_link_reports_the_same_stage_from_another_worktree(repo, tm
     assert run(link / "stage.py", other) == stage(repo)
 
 
+def test_a_copy_on_another_branch_reads_decisions_from_the_named_branch(repo, tmp_path):
+    other = tmp_path / "other"
+    git(repo, "worktree", "add", "-q", "-b", "feature", str(other))
+    commit(repo, {LATER_ADR: "Verdict on w1: stop.\n"})
+    code, fields = stage(other)
+    assert (code, fields["stage"], fields.get("reason")) == (
+        1,
+        "unknown",
+        f"{LATER_ADR!a} already records a verdict",
+    )
+
+
 @pytest.mark.parametrize(
     ("verdict", "window", "reasons", "owner", "action"),
     [
@@ -180,6 +193,10 @@ UNKNOWN = {
         {RECORD: '{"stage": "decision-a-candidate", ' + json.dumps(WP1)[1:]},
         f"{RECORD} repeats a key",
     ),
+    "record is a number": (
+        {RECORD: "5"},
+        f"{RECORD} must hold stage, windowsClosed and evidence only",
+    ),
     "extra field": (
         {RECORD: json.dumps({**WP1, "note": "ok"})},
         f"{RECORD} must hold stage, windowsClosed and evidence only",
@@ -216,6 +233,10 @@ UNKNOWN = {
         decision("candidate", 3),
         "windowsClosed 3 does not fit decision-a-candidate",
     ),
+    "wp1 citing another file": (
+        {RECORD: json.dumps({**WP1, "evidence": REPLACES_OTHER_WORK})},
+        f"evidence for wp1 must be {PLAN}",
+    ),
     "wp1 after a verdict": (
         {ADR: CANDIDATE[ADR]},
         f"{ADR!a} already records a verdict",
@@ -230,6 +251,19 @@ UNKNOWN = {
     ),
     "verdict without a decision record": (
         {RECORD: json.dumps({**json.loads(CANDIDATE[RECORD]), "evidence": PLAN})},
+        "evidence for decision-a-candidate must be a record in docs/adr",
+    ),
+    "verdict with null evidence": (
+        {RECORD: json.dumps({**json.loads(CANDIDATE[RECORD]), "evidence": None})},
+        "evidence for decision-a-candidate must be a record in docs/adr",
+    ),
+    "decision record numbered in other digits": (
+        {
+            RECORD: json.dumps(
+                {**json.loads(CANDIDATE[RECORD]), "evidence": ARABIC_DIGITS}
+            ),
+            ARABIC_DIGITS: CANDIDATE[ADR],
+        },
         "evidence for decision-a-candidate must be a record in docs/adr",
     ),
     "decision record not committed": (
@@ -257,6 +291,7 @@ UNKNOWN = {
             "quoted earlier verdict": "Verdict on w1: Stop. Earlier draft said: "
             "candidate",
             "text after the verdict": "Verdict on w1: candidate. Not final.",
+            "text after a carriage return": "Verdict on w1: candidate.\rNot final.",
             "qualified candidate": "Verdict on w1: candidate, no_measured_population.",
             "window with spaces": "Verdict on the last window: candidate.",
             "window left as a placeholder": "Verdict on [window]: candidate.",

@@ -16,7 +16,7 @@ from pathlib import Path
 BRANCH = "design/omlx-axi-skills"
 RECORD = "docs/superpowers/omlx-axi-stage.json"
 WP1_PLAN = "docs/superpowers/plans/2026-12-21-omlx-axi-wp1-value-screen.md"
-ADR = re.compile(r"docs/adr/(\d{4})-[a-z0-9-]+\.md")
+ADR = re.compile(r"docs/adr/([0-9]{4})-[a-z0-9-]+\.md")
 # The screen's reasons all hold "_" or ":", so a plain word is never one.
 REASONS = "(?:, [a-z]+[_:][A-Za-z_]+)*"
 WINDOW = "[A-Za-z0-9._/-]+"
@@ -50,19 +50,18 @@ class RecordError(Exception):
 def git(root: Path, path: str, *args: str) -> str:
     """Return git's output about path, ignoring any inherited GIT_* redirection."""
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
-    try:
-        result = subprocess.run(
-            ["git", "-C", str(root), *args],
-            env=env,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
-            encoding="utf-8",
-        )
-    except UnicodeDecodeError:
-        raise RecordError(f"{path!a} is not valid UTF-8") from None
+    result = subprocess.run(
+        ["git", "-C", str(root), *args],
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+    )
     if result.returncode:
         raise RecordError(f"cannot read {path!a} on branch {BRANCH}")
-    return result.stdout
+    try:
+        return result.stdout.decode("utf-8")
+    except UnicodeDecodeError:
+        raise RecordError(f"{path!a} is not valid UTF-8") from None
 
 
 def read(root: Path, path: str) -> str:
