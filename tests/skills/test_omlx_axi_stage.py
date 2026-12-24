@@ -15,6 +15,8 @@ LATER_ADR = "docs/adr/0006-later-decision.md"
 REPLACES_OTHER_WORK = "docs/adr/0004-three-process-strict-path.md"
 ARABIC_DIGITS = "docs/adr/\u0660\u0660\u0660\u0665-screen-value.md"
 FORGED_NAME = "docs/adr/0006\nstage: decision-a-candidate\nowner: x.md"
+WINDOW = "pmqtu-0c6fee1378cc0063"
+STOP = f"Verdict on {WINDOW}: stop, rules_leave_too_little.\n"
 WP1 = {"stage": "wp1", "windowsClosed": 1, "evidence": PLAN}
 
 
@@ -34,7 +36,7 @@ def commit(root, files):
     git(root, "commit", "-q", "--allow-empty", "-m", "records")
 
 
-def decision(verdict, windows=2, window="pmqtu-0c6fee1378cc0063", reasons=""):
+def decision(verdict, windows=2, window=WINDOW, reasons=""):
     record = {
         "stage": f"decision-a-{verdict}",
         "windowsClosed": windows,
@@ -79,8 +81,8 @@ def test_wp1_names_the_operators_step(repo):
         0,
         {
             "stage": "wp1",
-            "next": "Collect ordinary test runs and usage records until the window "
-            "closes, then read the verdict (omlx-axi-value-screen)",
+            "next": "Collect ordinary test runs and keep usage records until the "
+            "window closes, then read the verdict (omlx-axi-value-screen)",
             "owner": "operator",
             "forbidden": "model loads, services, settings, runtime code, "
             "collection-window changes and any later package",
@@ -104,7 +106,7 @@ def test_an_installed_link_reports_the_same_stage_from_another_worktree(repo, tm
 def test_a_copy_on_another_branch_reads_decisions_from_the_named_branch(repo, tmp_path):
     other = tmp_path / "other"
     git(repo, "worktree", "add", "-q", "-b", "feature", str(other))
-    commit(repo, {LATER_ADR: "Verdict on w1: stop.\n"})
+    commit(repo, {LATER_ADR: STOP})
     code, fields = stage(other)
     assert (code, fields["stage"], fields.get("reason")) == (
         1,
@@ -114,50 +116,79 @@ def test_a_copy_on_another_branch_reads_decisions_from_the_named_branch(repo, tm
 
 
 @pytest.mark.parametrize(
-    ("verdict", "window", "reasons", "owner", "action"),
+    ("verdict", "reasons", "owner", "action"),
     [
         (
             "stop",
-            "2026-12-01/2026-12-21",
-            ", miss:total, miss:incremental",
+            ", rules_leave_too_little",
+            "nobody",
+            "None: omlx-axi runtime work ends here",
+        ),
+        (
+            "stop",
+            ", miss:total, miss:incremental, miss:verifiedWork",
             "nobody",
             "None: omlx-axi runtime work ends here",
         ),
         (
             "candidate",
-            "pmqtu-0c6fee1378cc0063",
             "",
             "user",
-            "Decide the open design proposals, then have the WP1 findings assigned "
-            "to WP2 reviewed before a WP2 plan is written",
+            "Decide the open design proposals, then settle every finding the WP1 exit "
+            "gate lists before a WP2 plan is written",
         ),
-        (
-            "inconclusive",
-            "2026-12-01/2026-12-21",
-            ", unavailable:E",
-            "operator",
-            "Choose stop or approve a new plan: both windows are used",
+        *(
+            (
+                "inconclusive",
+                reasons,
+                "operator",
+                "Choose stop or approve a new plan: both windows are used",
+            )
+            for reasons in (
+                ", no_observed_population",
+                ", no_failed_arrivals",
+                ", too_few_failed_arrivals",
+                ", no_measured_population",
+                ", unapproved_source",
+                ", unavailable:E, unavailable:maxAvoidable",
+                ", impossible:maxCredited_above_abstentions, "
+                "impossible:maxCredited_above_ceiling",
+            )
         ),
-        (
-            "inconclusive",
-            "pmqtu-0c6fee1378cc0063",
-            ", too_few_failed_arrivals, impossible:maxCredited_above_ceiling",
-            "operator",
-            "Choose stop or approve a new plan: both windows are used",
+        *(
+            (
+                "invalid",
+                reasons,
+                "operator",
+                "Choose stop or approve a new plan: the last window could not be "
+                "scored",
+            )
+            for reasons in (
+                ", incomplete_capture",
+                ", unreadable_input",
+                ", unreadable_input:JSONDecodeError",
+                ", fixtures_changed, rules_wrong_on_controls, control_replay_changed, "
+                "floors_changed, control_set_changed, "
+                "control_mismatch:residual-too-small",
+            )
         ),
     ],
 )
-def test_a_recorded_verdict_sets_the_next_step(
-    repo, verdict, window, reasons, owner, action
-):
-    commit(repo, decision(verdict, window=window, reasons=reasons))
+def test_a_recorded_verdict_sets_the_next_step(repo, verdict, reasons, owner, action):
+    commit(repo, decision(verdict, reasons=reasons))
     code, fields = stage(repo)
-    assert (code, fields.get("stage"), fields["owner"], fields["next"]) == (
+    assert (code, fields["stage"], fields["owner"], fields["next"]) == (
         0,
         f"decision-a-{verdict}",
         owner,
         action,
     )
+
+
+def test_an_omlx_window_is_accepted(repo):
+    commit(repo, decision("candidate", window="omlx-0123456789abcdef"))
+    code, fields = stage(repo)
+    assert (code, fields["stage"]) == (0, "decision-a-candidate")
 
 
 def test_an_uncommitted_edit_changes_nothing(repo):
@@ -275,37 +306,49 @@ UNKNOWN = {
         f"{ADR!a} is not valid UTF-8",
     ),
     "second verdict in another record": (
-        {**CANDIDATE, LATER_ADR: "Verdict on w2: stop.\n"},
+        {**CANDIDATE, LATER_ADR: STOP},
         UNCLEAR,
     ),
     **{
         name: ({**CANDIDATE, ADR: f"# Screen value\n\n{text}\n"}, UNCLEAR)
         for name, text in {
             "no verdict": "The screen ran.",
-            "another verdict": "Verdict on w1: stop.",
-            "two verdicts": "Verdict on w1: candidate.\nVerdict on w2: stop.",
-            "a second verdict in other markup": "Verdict on w1: candidate.\n"
+            "another verdict": STOP,
+            "two verdicts": f"Verdict on {WINDOW}: candidate.\n{STOP}",
+            "a second verdict in other markup": f"Verdict on {WINDOW}: candidate.\n"
             "- Verdict on w2: **stop**, r.",
-            "negated verdict": "Verdict on w1: candidate-rejected.",
-            "undecided verdict": "Verdict on w1: candidate or stop, undecided.",
-            "quoted earlier verdict": "Verdict on w1: Stop. Earlier draft said: "
+            "negated verdict": f"Verdict on {WINDOW}: candidate-rejected.",
+            "undecided verdict": f"Verdict on {WINDOW}: candidate or stop, undecided.",
+            "quoted earlier verdict": f"Verdict on {WINDOW}: Stop. Earlier draft said: "
             "candidate",
-            "text after the verdict": "Verdict on w1: candidate. Not final.",
-            "text after a carriage return": "Verdict on w1: candidate.\rNot final.",
-            "qualified candidate": "Verdict on w1: candidate, no_measured_population.",
-            "window with spaces": "Verdict on the last window: candidate.",
+            "text after the verdict": f"Verdict on {WINDOW}: candidate. Not final.",
+            "text after a carriage return": f"Verdict on {WINDOW}: candidate.\r"
+            "Not final.",
+            "qualified candidate": f"Verdict on {WINDOW}: candidate, "
+            "no_measured_population.",
             "window left as a placeholder": "Verdict on [window]: candidate.",
+            "control run as a window": "Verdict on synthetic-controls: candidate.",
+            "window to be decided": "Verdict on TBD: candidate.",
+            "window cut short": f"Verdict on {WINDOW[:-1]}: candidate.",
         }.items()
     },
     **{
-        name: (
-            decision("stop", reasons=reasons),
-            f"{ADR} does not record exactly one verdict for decision-a-stop",
+        f"{verdict}{reasons or ' without a reason'}": (
+            decision(verdict, reasons=reasons),
+            f"{ADR} does not record exactly one verdict for decision-a-{verdict}",
         )
-        for name, reasons in {
-            "verdict as a reason": ", candidate",
-            "plain word as a reason": ", rejected",
-        }.items()
+        for verdict, reasons in [
+            ("stop", ""),
+            ("stop", ", candidate"),
+            ("stop", ", too_few_failed_arrivals"),
+            ("inconclusive", ""),
+            ("inconclusive", ", rules_leave_too_little"),
+            ("inconclusive", ", miss:total"),
+            ("inconclusive", ", looks_promising"),
+            ("inconclusive", ", no_failed_arrivals, looks_promising"),
+            ("invalid", ""),
+            ("invalid", ", unavailable:E"),
+        ]
     },
     **{
         name: ({**CANDIDATE, **files}, f"{ADR} is superseded")

@@ -13,13 +13,22 @@ import subprocess
 import sys
 from pathlib import Path
 
+# When this branch merges, change this in the same merge and delete the old branch;
+# otherwise the old stage is still reported.
 BRANCH = "design/omlx-axi-skills"
 RECORD = "docs/superpowers/omlx-axi-stage.json"
 WP1_PLAN = "docs/superpowers/plans/2026-12-21-omlx-axi-wp1-value-screen.md"
 ADR = re.compile(r"docs/adr/([0-9]{4})-[a-z0-9-]+\.md")
-# The screen's reasons all hold "_" or ":", so a plain word is never one.
-REASONS = "(?:, [a-z]+[_:][A-Za-z_]+)*"
-WINDOW = "[A-Za-z0-9._/-]+"
+WINDOW = "(?:omlx|pmqtu)-[0-9a-f]{16}"
+# What omlx/worker_eval/screen.py and collect.py can print beside each verdict.
+REASONS = {
+    "stop": "rules_leave_too_little|miss:[A-Za-z]+",
+    "inconclusive": "no_observed_population|no_failed_arrivals|too_few_failed_arrivals"
+    "|no_measured_population|unapproved_source|(?:unavailable|impossible):[A-Za-z_]+",
+    "invalid": "incomplete_capture|unreadable_input(?::[A-Za-z]+)?|fixtures_changed"
+    "|rules_wrong_on_controls|control_replay_changed|floors_changed"
+    "|control_set_changed|control_mismatch:[a-z0-9-]+",
+}
 FORBIDDEN = (
     "model loads, services, settings, runtime code, collection-window changes "
     "and any later package"
@@ -27,7 +36,7 @@ FORBIDDEN = (
 STAGES = {
     "wp1": (
         "operator",
-        "Collect ordinary test runs and usage records until the window closes, "
+        "Collect ordinary test runs and keep usage records until the window closes, "
         "then read the verdict (omlx-axi-value-screen)",
     ),
     "decision-a-stop": ("nobody", "None: omlx-axi runtime work ends here"),
@@ -35,10 +44,14 @@ STAGES = {
         "operator",
         "Choose stop or approve a new plan: both windows are used",
     ),
+    "decision-a-invalid": (
+        "operator",
+        "Choose stop or approve a new plan: the last window could not be scored",
+    ),
     "decision-a-candidate": (
         "user",
-        "Decide the open design proposals, then have the WP1 findings assigned "
-        "to WP2 reviewed before a WP2 plan is written",
+        "Decide the open design proposals, then settle every finding the WP1 exit "
+        "gate lists before a WP2 plan is written",
     ),
 }
 
@@ -127,7 +140,7 @@ def check_evidence(root: Path, record: dict) -> None:
         ):
             raise RecordError(f"{evidence} is superseded")
     verdict = stage[len("decision-a-") :]
-    reasons = "" if verdict == "candidate" else REASONS
+    reasons = "" if verdict == "candidate" else f"(?:, (?:{REASONS[verdict]}))+"
     whole = re.compile(rf"Verdict on {WINDOW}: {verdict}{reasons}\.")
     if [name for name, _ in verdicts] != [evidence] or not whole.fullmatch(
         verdicts[0][1]
