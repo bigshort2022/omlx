@@ -4,7 +4,7 @@
 from __future__ import annotations
 
 import re
-from xml.etree import ElementTree
+from xml.etree.ElementTree import fromstring
 
 _PHASE = re.compile(r'failed on (?:setup|teardown) with "(.*)"', re.DOTALL)
 _DOTTED = re.compile(r"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*")
@@ -29,7 +29,7 @@ def arrivals_from_junit(xml_text: str) -> list[dict]:
     """
     if "<!DOCTYPE" in xml_text or "<!ENTITY" in xml_text:
         raise ValueError("document type declarations are not accepted")
-    root = ElementTree.fromstring(xml_text)
+    root = fromstring(xml_text)
     if root.tag not in ("testsuite", "testsuites") or any(
         node.tag.startswith("{") for node in root.iter()
     ):

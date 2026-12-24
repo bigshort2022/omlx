@@ -14,6 +14,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from xml.etree.ElementTree import ParseError
 
+from .junit import arrivals_from_junit
 from .recovery import POPULATION_FIELDS, impossible
 from .screen import (
     MEASURED_SOURCE,
@@ -183,6 +184,14 @@ def _usage(folder, data, source, observed):
     publish(folder / "population.json", raw)
 
 
+def _readable(line):
+    try:
+        arrivals_from_junit(f"<testsuite>{line.decode()}</testsuite>")
+    except (ValueError, ParseError):
+        return False
+    return True
+
+
 def _recover(run):
     try:
         stream = claim(run)
@@ -190,7 +199,8 @@ def _recover(run):
         return
     with stream:
         stream.seek(0)
-        cases = [line for line in stream if line.endswith(b"\n")]
+        lines = stream.read().split(b"\n")[:-1]
+    cases = filter(_readable, lines)
     publish(run / "report.xml", b"".join((b"<testsuite>", *cases, b"</testsuite>")))
 
 
@@ -294,7 +304,7 @@ def main(argv=None) -> int:
         if args.action == "schedule":
             _schedule()
             return 0
-        with locked():
+        with locked(windows()):
             now = datetime.now(UTC)
             if args.action == "open":
                 end = args.end or args.start + timedelta(days=14)

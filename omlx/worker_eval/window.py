@@ -1,17 +1,21 @@
 # SPDX-License-Identifier: Apache-2.0
 """Local storage shared by the WP1 operator and the opted-in runner."""
 
+from __future__ import annotations
+
 import fcntl
 import json
 import os
 import stat
 from contextlib import contextmanager
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
 NAMES = ("omlx", "pmqtu")
 PARTIAL = "partial.xml"
+# An opted-in session can run pytest on a Python without datetime.UTC.
+UTC = timezone(timedelta(0))
 
 
 def private(path: Path) -> Path:
@@ -52,11 +56,15 @@ def windows() -> Path:
 
 
 @contextmanager
-def locked():
+def locked(store: Path):
     """Serialize short store transactions, never the intervening test run."""
-    with (windows() / ".lock").open("a") as stream:
+    with (store / ".lock").open("a") as stream:
         fcntl.flock(stream, fcntl.LOCK_EX)
-        yield
+        try:
+            yield
+        finally:
+            # Closing alone keeps the lock while a child forked meanwhile lives.
+            fcntl.flock(stream, fcntl.LOCK_UN)
 
 
 def validate_limits(start, end, delete):
@@ -85,7 +93,8 @@ def claim(run: Path):
     except OSError:
         os.close(descriptor)
         raise
-    return os.fdopen(descriptor, "a+b")
+    # A buffer has a lock that a child forked during a write could never take.
+    return os.fdopen(descriptor, "a+b", buffering=0)
 
 
 def policy(folder: Path) -> dict:
