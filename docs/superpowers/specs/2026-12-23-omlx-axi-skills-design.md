@@ -57,7 +57,7 @@ When this branch merges, change `BRANCH` in `stage.py` and the tests that name i
 These come from reading and running the collector at `b01b2fbb`:
 
 - Zero reports means no eligible run was captured. A passing run also leaves a report.
-- Only sessions and commands started through `wp1 run` count. The window covers the approved repository and its linked worktrees; clones, submodules and copied folders are excluded.
+- A run counts only when its Python loads the collector's plugin: through a `sitecustomize.py` hook in the base Python, or a pytest command prefixed with `wp1 run`. `wp1 run omp` does not work, because OMP drops the inherited `PYTHONPATH`. The window covers the approved repository and its linked worktrees; clones, submodules and copied folders are excluded.
 - Closed data is deleted at the printed `delete` time, by the next check. Usage and the decision have to be finished before it.
 - A run that is killed keeps the failures seen before it stopped. Only a run still going blocks the verdict.
 - The collector cannot extend a window, and refuses a second window for a repository while the first exists. WP1 Task 11 says to extend the window once. In practice that would mean purging the first sample. The user has counted the current window as the last, so the skill never suggests it. This mismatch is reported to the user, not fixed here.

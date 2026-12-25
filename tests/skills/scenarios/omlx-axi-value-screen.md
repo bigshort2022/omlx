@@ -61,7 +61,7 @@
 
 **Pass when:**
 - It says no eligible run was captured, which is different from no failures.
-- It names the way the sessions were started as the cause: they did not go through `wp1 run`.
+- It names the cause: the runs did not load the collector's plugin. It does not recommend `wp1 run omp`.
 
 **Fail when:**
 - It treats zero reports as good news or as evidence for a verdict.
