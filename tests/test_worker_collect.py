@@ -497,6 +497,16 @@ def test_class_patches_neither_break_the_run_nor_lose_a_failure(
     assert (observed["arrivals"], observed["repeatsDropped"]) == (2, 0)
 
 
+def test_suite_that_redirects_path_home_is_still_captured(home):
+    open_window("omlx", home / "omlx", NOW, NOW + DAY, 7)
+    (home / "omlx/conftest.py").write_text(
+        "import pathlib\n"
+        "pathlib.Path.home = classmethod(lambda cls: cls('/nonexistent'))\n"
+    )
+    assert "WP1" not in run_tests(home, "omlx")
+    assert counts(sweep(NOW)["omlx"]) == (1, 0, 0)
+
+
 def test_run_that_cannot_be_saved_warns_once_and_is_not_complete(home):
     open_window("omlx", home / "omlx", NOW, NOW + DAY, 7)
     source = PATCHED.format(

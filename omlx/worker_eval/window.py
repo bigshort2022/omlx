@@ -52,7 +52,9 @@ def repository(checkout: Path) -> Path | None:
 
 def windows() -> Path:
     """Return the operator's private window store."""
-    return private(private(Path.home() / "omlx-screen") / "windows")
+    # Not Path.home(): a suite may redirect it to isolate its tests from the real home.
+    home = Path(os.path.expanduser("~"))
+    return private(private(home / "omlx-screen") / "windows")
 
 
 @contextmanager
